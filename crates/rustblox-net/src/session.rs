@@ -83,7 +83,8 @@ impl Session {
             .ok_or_else(|| format!("no address for {}", cfg.host))?;
         let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("bind: {}", e))?;
         sock.set_read_timeout(Some(Duration::from_millis(50))).ok();
-        sock.connect(addr).map_err(|e| format!("connect: {}", e))?;
+        // Unconnected: the edge may reply from a different source address;
+        // a connected socket would silently drop those datagrams.
         Ok(Session {
             sock,
             peer: addr,
@@ -166,7 +167,7 @@ impl Session {
             31usize
         };
         let _ = hdr_len;
-        self.sock.send(&out).map(|n| n == out.len()).unwrap_or(false)
+        self.sock.send_to(&out, self.peer).map(|n| n == out.len()).unwrap_or(false)
     }
 
     fn data_sub(&self) -> u8 {
@@ -445,8 +446,8 @@ impl Session {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             self.sock.set_read_timeout(Some(Duration::from_millis(remaining.as_millis().min(50) as u64 + 1))).ok();
-            match self.sock.recv(&mut buf) {
-                Ok(n) => {
+            match self.sock.recv_from(&mut buf) {
+                Ok((n, _from)) => {
                     let pkt = buf[..n].to_vec();
                     self.handle_wire(&pkt, &mut msgs);
                 }
@@ -493,11 +494,21 @@ impl Session {
         }
         None
     }
-
     fn handle_wire(&mut self, pkt: &[u8], out: &mut Vec<AppMessage>) {
+        // Offline handshake replies can arrive bare (no RUPP header): the
+        // server's Reply1 is 28B = id + magic + guid + sec + mtu standalone.
         let payload = match rupp_strip(pkt) {
             Some(p) => p.to_vec(),
-            None => return,
+            None => {
+                let bare = pkt.len() >= 17
+                    && matches!(pkt[0], 0x7e | 0x7d)
+                    && pkt[1..17] == crate::handshake::MAGIC;
+                if bare {
+                    pkt.to_vec()
+                } else {
+                    return;
+                }
+            }
         };
         if payload.is_empty() {
             return;
