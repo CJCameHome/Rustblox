@@ -241,16 +241,24 @@ impl HttpClient {
             }
             break;
         }
+        let st_disp = reply
+            .get("status")
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "?".into());
+        let msg_disp = reply
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("?");
         let mut err = format!(
-            "join-game HTTP {} (status={:?} message={:?})",
-            last_status,
-            reply.get("status"),
-            reply.get("message")
+            "join-game HTTP {} (status={} message={})",
+            last_status, st_disp, msg_disp
         );
         if last_status == 401 || last_status == 403 {
             err.push_str(" — the cookie was rejected; sign in again and update the file");
         } else if reply.get("status").is_none() {
             err.push_str(&format!(" body={}", &last_resp.chars().take(160).collect::<String>()));
+        } else if st_disp == "12" {
+            err.push_str(" — status 12: the join service refused this place/account before issuing a ticket (invalid/private place, or the account cannot join it). Try a known-public place such as 1818, and make sure RBX_JOIN_UA is unset (a browser UA also yields status 12)");
         }
         Err(err)
     }
