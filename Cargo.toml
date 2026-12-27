@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rustblox-crypto",
+    "crates/rustblox-protocol",
+    "crates/rustblox-challenge",
+    "crates/rustblox-net",
+    "crates/rustblox-client",
+    "crates/rustblox-control",
+    "crates/rustblox-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+
+[workspace.dependencies]
+rustblox-crypto = { path = "crates/rustblox-crypto" }
+rustblox-protocol = { path = "crates/rustblox-protocol" }
+rustblox-challenge = { path = "crates/rustblox-challenge" }
+rustblox-net = { path = "crates/rustblox-net" }
+rustblox-client = { path = "crates/rustblox-client" }
+rustblox-control = { path = "crates/rustblox-control" }
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+thiserror = "2.0"
+base64 = "0.22"
+getrandom = "0.2"
+x25519-dalek = { version = "2.0", default-features = false, features = ["static_secrets", "getrandom"] }
+blake2 = { version = "0.10", default-features = false, features = ["std"] }
+aes = { version = "0.8", features = ["hazmat"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+sha2 = { version = "0.10", default-features = false }
+luau = "=0.739.0"
+ruzstd = "0.9"
+ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.dev.package."*"]
+opt-level = 2

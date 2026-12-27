@@ -1,0 +1,22 @@
+[package]
+name = "rustblox-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Command-line driver for rustblox headless clients"
+
+[[bin]]
+name = "rustblox"
+path = "src/main.rs"
+
+[dependencies]
+rustblox-crypto.workspace = true
+rustblox-protocol.workspace = true
+rustblox-challenge.workspace = true
+rustblox-net.workspace = true
+rustblox-client.workspace = true
+rustblox-control.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "rustblox-challenge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Anti-cheat challenge blob decoder and pure-Rust Luau sandbox solver"
+
+[dependencies]
+rustblox-protocol.workspace = true
+luau.workspace = true
+ruzstd.workspace = true
+serde_json.workspace = true

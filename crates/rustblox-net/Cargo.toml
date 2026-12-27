@@ -1,0 +1,13 @@
+[package]
+name = "rustblox-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Blocking-UDP Roblox RakNet/RUPP session with handshake, join flow, keepalives and input"
+
+[dependencies]
+rustblox-crypto.workspace = true
+rustblox-protocol.workspace = true
+serde_json.workspace = true
+getrandom.workspace = true

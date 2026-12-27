@@ -1,0 +1,19 @@
+[package]
+name = "rustblox-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Headless Roblox client: auth, join, replication, world state, chat, input and multi-account manager"
+
+[dependencies]
+rustblox-crypto.workspace = true
+rustblox-protocol.workspace = true
+rustblox-challenge.workspace = true
+rustblox-net.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+ureq.workspace = true
+thiserror.workspace = true
+getrandom.workspace = true
