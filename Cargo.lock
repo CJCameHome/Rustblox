@@ -965,9 +965,7 @@ dependencies = [
  "rustblox-crypto",
  "rustblox-net",
  "rustblox-protocol",
- "serde",
  "serde_json",
- "thiserror",
  "ureq",
 ]
 
