@@ -26,10 +26,10 @@ impl Default for HandshakeConfig {
     fn default() -> Self {
         HandshakeConfig {
             probe_size: 1129,
-            protocol_version: 19,
-            encryption_mode: 0,
-            application_id: 0,
-            capability_word: [0; 8],
+            protocol_version: 5,
+            encryption_mode: 2,
+            application_id: 4,
+            capability_word: [0x00, 0x2d, 0xd3, 0xc7, 0x50, 0xb7, 0x08, 0x92],
             session_id: [0; 8],
             ticket_pre: Vec::new(),
             ticket_auth: Vec::new(),

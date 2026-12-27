@@ -124,6 +124,7 @@ impl Client {
             force_token_sub: None,
         };
         let mut s = Session::new(scfg)?;
+        s.log = Some(Box::new(|m: &str| eprintln!("{}", m)));
         s.connect()?;
         self.shared.connected.store(true, std::sync::atomic::Ordering::SeqCst);
         self.shared.place_id.store(self.cfg.place_id as u32, std::sync::atomic::Ordering::SeqCst);
