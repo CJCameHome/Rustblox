@@ -70,12 +70,19 @@ impl Client {
     }
 
     pub fn acquire_join(&mut self) -> Result<(), String> {
+        // Reference flow: resolve place -> universe and send it as gameId
+        // (v1/join-game wants the universe there when no job is pinned).
+        let universe_id = if self.cfg.job_id.is_empty() {
+            self.http.resolve_universe(self.cfg.place_id).unwrap_or(0)
+        } else {
+            0
+        };
         let jr = self.http.join_game(
             self.cfg.place_id,
             &self.cfg.cookie,
             &self.cfg.job_id,
             0,
-            0,
+            universe_id,
             false,
             None,
             "",
