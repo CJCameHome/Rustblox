@@ -17,6 +17,4 @@ rustblox-challenge.workspace = true
 rustblox-net.workspace = true
 rustblox-client.workspace = true
 rustblox-control.workspace = true
-serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
