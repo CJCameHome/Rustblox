@@ -1,3 +1,4 @@
+use x25519_dalek::StaticSecret;
 use rustblox_crypto::*;
 
 #[test]
@@ -41,4 +42,26 @@ fn session_keypair_and_kdf() {
     a3.install_data(&peer.public).unwrap();
     assert_eq!(a3.data_tx, a1.tx);
     assert_eq!(a3.data_rx, a1.rx);
+}
+
+#[test]
+fn two_party_dh_agrees() {
+    // Client installs server pub; server (knowing its secret) computes the
+    // same digest with initiator-first ordering: shared||client_pub||server_pub.
+    let client = SessionKeys::generate().unwrap();
+    let server_secret = StaticSecret::from([9u8; 32]);
+    let server_pub = x25519_dalek::PublicKey::from(&server_secret);
+    let sp = server_pub.to_bytes();
+    let mut c = client.clone();
+    c.install(&sp).unwrap();
+    // Server side:
+    let client_pub = x25519_dalek::PublicKey::from(client.public);
+    let shared = server_secret.diffie_hellman(&client_pub).to_bytes();
+    let mut data = Vec::new();
+    data.extend_from_slice(&shared);
+    data.extend_from_slice(&client.public);
+    data.extend_from_slice(&sp);
+    let digest = blake2b512(&data).unwrap();
+    assert_eq!(c.rx, digest[..32]);
+    assert_eq!(c.tx, digest[32..]);
 }

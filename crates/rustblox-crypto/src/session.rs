@@ -61,8 +61,8 @@ fn derive_pair(
     peer_pub: &[u8; 32],
 ) -> Result<([u8; 32], [u8; 32])> {
     let our_secret = StaticSecret::from(*our_priv);
-    let peer_secret = StaticSecret::from(*peer_pub);
-    let peer_public = PublicKey::from(&peer_secret);
+    let peer_public = PublicKey::from(*peer_pub);
+    // (peer public key used directly)
     let shared = our_secret.diffie_hellman(&peer_public);
     let mut data = [0u8; 96];
     data[..32].copy_from_slice(&shared.to_bytes());
