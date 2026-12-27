@@ -8,6 +8,4 @@ description = "JSON HTTP control plane for rustblox headless clients"
 
 [dependencies]
 rustblox-client.workspace = true
-serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
