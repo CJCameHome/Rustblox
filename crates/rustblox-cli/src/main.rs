@@ -5,7 +5,7 @@
 //!   rustblox join-json --file join.json [--seconds N]
 //!   rustblox solve --file challenge.bin [--job-id ID]
 //!   rustblox serve --addr 127.0.0.1:8080
-//!   rustblox version
+//!   rustblox check-auth (--cookie-file PATH|--cookie STR)\n  rustblox version
 
 use std::process::exit;
 
@@ -28,7 +28,7 @@ fn has_flag(args: &[String], name: &str) -> bool {
 
 fn usage() {
     eprintln!(
-        "usage:\n  rustblox join --place-id N (--cookie-file PATH|--cookie STR) [--job-id ID] [--seconds N]\n  rustblox join-json --file join.json [--seconds N]\n  rustblox solve --file challenge.bin [--job-id ID]\n  rustblox serve --addr 127.0.0.1:8080\n  rustblox version"
+        "usage:\n  rustblox join --place-id N (--cookie-file PATH|--cookie STR) [--job-id ID] [--seconds N]\n  rustblox join-json --file join.json [--seconds N]\n  rustblox solve --file challenge.bin [--job-id ID]\n  rustblox serve --addr 127.0.0.1:8080\n  rustblox check-auth (--cookie-file PATH|--cookie STR)\n  rustblox version"
     );
 }
 
@@ -39,6 +39,16 @@ fn main() {
         exit(2);
     }
     match args[0].as_str() {
+        "check-auth" => {
+            let cookie = if let Some(f) = arg(&args, "--cookie-file") {
+                match std::fs::read_to_string(&f) { Ok(c) => c, Err(e) => { eprintln!("read cookie file: {}", e); exit(1); } }
+            } else if let Some(c) = arg(&args, "--cookie") { c } else if let Ok(c) = std::env::var("ROBLOSECURITY") { c } else { eprintln!("missing --cookie-file/--cookie/ROBLOSECURITY"); exit(2); };
+            let http = rustblox_client::HttpClient::new();
+            match http.authenticated_user(&cookie) {
+                Ok(v) => println!("authenticated: {}", v),
+                Err(e) => { eprintln!("check-auth failed: {}", e); exit(1); }
+            }
+        }
         "version" => {
             println!("rustblox {}", env!("CARGO_PKG_VERSION"));
         }

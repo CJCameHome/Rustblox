@@ -33,7 +33,8 @@ pub fn uuid4() -> String {
     )
 }
 
-pub fn cookie_header(cookie: &str) -> String {
+pub fn cookie_header(cookie_raw: &str) -> String {
+    let cookie = cookie_raw.trim();
     if cookie.is_empty() {
         return String::new();
     }
@@ -258,10 +259,23 @@ impl HttpClient {
         } else if reply.get("status").is_none() {
             err.push_str(&format!(" body={}", &last_resp.chars().take(160).collect::<String>()));
         } else if st_disp == "12" {
-            err.push_str(" — status 12: the join service refused this place/account before issuing a ticket (invalid/private place, or the account cannot join it). Try a known-public place such as 1818, and make sure RBX_JOIN_UA is unset (a browser UA also yields status 12)");
+            err.push_str(" — status 12: the join service refused this place/account before issuing a ticket (invalid/private place, or the account cannot join it). the same response is returned for a missing/bogus cookie, so first run: rustblox check-auth (verifies the cookie is recognized); also try a known-public place such as 1818 and make sure RBX_JOIN_UA is unset");
         }
         Err(err)
     }
+    /// GET users.roblox.com/v1/users/authenticated — is this cookie recognized?
+    pub fn authenticated_user(&self, cookie_raw: &str) -> Result<Value, String> {
+        let cookie = cookie_header(cookie_raw);
+        if cookie.is_empty() {
+            return Err("empty cookie".into());
+        }
+        let (status, resp) = self.get_text("https://users.roblox.com/v1/users/authenticated", &cookie, "")?;
+        if status != 200 {
+            return Err(format!("authenticated check HTTP {}: {}", status, resp));
+        }
+        serde_json::from_str(&resp).map_err(|_| format!("bad json: {}", resp))
+    }
+
 
     pub fn resolve_universe(&self, place: i64) -> Result<i64, String> {
         let url = format!("https://apis.roblox.com/universes/v1/places/{}/universe", place);
