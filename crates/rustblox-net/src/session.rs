@@ -230,6 +230,7 @@ impl Session {
             )
             .ok_or("Req2 build failed (ticket blobs too large?)")?;
             self.session_guid = guid_out;
+            self.say(&format!("raknet: Req2 sent ({}B aad={} pre={} auth={})", p.len(), 57 + self.cfg.handshake.ticket_pre.len(), self.cfg.handshake.ticket_pre.len(), self.cfg.handshake.ticket_auth.len()));
             if !self.send_wrapped(0x01, &self.cfg.join_token, &p) {
                 return Err("Req2 send failed".into());
             }

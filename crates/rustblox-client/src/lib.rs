@@ -108,7 +108,7 @@ impl Client {
         let hs = HandshakeConfig {
             ticket_pre: t.ticket_pre.clone(),
             ticket_auth: t.ticket_auth.clone(),
-            capability_word: self.cfg.capability_word,
+            capability_word: if self.cfg.capability_word == [0; 8] { [0x00, 0x2d, 0xd3, 0xc7, 0x50, 0xb7, 0x08, 0x92] } else { self.cfg.capability_word },
             session_id: self.cfg.session_id,
             ..Default::default()
         };
