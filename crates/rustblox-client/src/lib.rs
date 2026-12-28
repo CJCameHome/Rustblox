@@ -214,6 +214,7 @@ impl Client {
     pub fn request_stop(&self) { self.shared.stop.store(true, std::sync::atomic::Ordering::SeqCst); }
 
     pub fn run(&mut self) -> Result<RunStats, String> {
+        let clock_origin = Instant::now();
         self.acquire_join()?;
         self.connect()?;
         // Hydration fields merge into the join script for the 0x90 document.
@@ -261,7 +262,7 @@ impl Client {
             .as_ref()
             .map(|j| j.join_script.clone())
             .unwrap_or(Value::Null);
-        let t0 = Instant::now();
+        let t0 = clock_origin;
         let mut next_clock = Instant::now();
         let mut next_ack05 = Instant::now();
         let mut next_ack05_pair = Instant::now();
