@@ -261,6 +261,8 @@ impl Client {
             .as_ref()
             .map(|j| j.join_script.clone())
             .unwrap_or(Value::Null);
+        let t0 = Instant::now();
+        let mut next_clock = Instant::now();
         while Instant::now() < deadline && !self.shared.stop.load(std::sync::atomic::Ordering::SeqCst) {
             let msgs = {
                 let s = self.session.as_mut().ok_or("session gone")?;
@@ -279,6 +281,17 @@ impl Client {
                     s.send_unreliable(&frame);
                 }
                 self.next_input = Instant::now() + Duration::from_millis(75);
+            }
+            // 0x83/23 clock frame: session-relative 240 Hz tick, ~33ms gate.
+            if Instant::now() >= next_clock {
+                let tick = ((t0.elapsed().as_millis() as u64 * 240) / 1000) as u32;
+                let mut f = vec![0x83u8, 0x23];
+                f.extend_from_slice(&tick.to_le_bytes());
+                f.push(0x00);
+                if let Some(s) = self.session.as_mut() {
+                    s.send_join_message(&f, true);
+                }
+                next_clock = Instant::now() + Duration::from_millis(33);
             }
         }
         Ok(std::mem::take(&mut self.stats))
