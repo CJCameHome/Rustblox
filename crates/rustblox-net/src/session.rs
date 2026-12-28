@@ -68,6 +68,7 @@ pub struct Session {
     pub log: Option<Box<dyn Fn(&str) + Send>>,
     pub messages_rx: u64,
     pub datagrams_tx: u64,
+    rx_drops: u64,
 }
 
 fn rand16() -> [u8; 16] {
@@ -118,6 +119,7 @@ impl Session {
             log: None,
             messages_rx: 0,
             datagrams_tx: 0,
+            rx_drops: 0,
         })
     }
 
@@ -182,7 +184,7 @@ impl Session {
     }
     fn data_token(&self, sub: u8) -> [u8; 16] {
         if sub == 0x02 {
-            if self.cfg.echo_server_token {
+            if self.cfg.echo_server_token && self.session_token != [0; 16] {
                 self.session_token
             } else {
                 self.own_token
@@ -538,6 +540,7 @@ impl Session {
                 if let Some((sub, tok)) = self.rupp_view_token(pkt) {
                     if sub == 2 {
                         self.session_token = tok;
+                        self.say(&format!("raknet: captured Reply2 session token {:02x}{:02x}{:02x}{:02x}...", tok[0], tok[1], tok[2], tok[3]));
                         self.have_session = true;
                     }
                 }
@@ -566,7 +569,13 @@ impl Session {
         }
         let (pt, ctr) = match datagram_open(&self.keys.data_rx, &payload, self.rx_ctr) {
             Some(v) => v,
-            None => return,
+            None => {
+                self.rx_drops += 1;
+                if self.rx_drops <= 3 {
+                    self.say(&format!("raknet: drop undecryptable datagram ({}B), total drops={}", payload.len(), self.rx_drops));
+                }
+                return;
+            }
         };
         self.rx_ctr = ctr;
         // ACK/NAK datagrams: parse and drop (no RTX queue in this subset).
