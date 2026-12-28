@@ -652,7 +652,7 @@ impl Session {
             let mut r = payload.to_vec();
             r[0] = out_id;
             let _ = self.send_join_message(&r, false);
-            if !self.app_started {
+            if !self.app_started && !self.saw_net_settings {
                 let pad_id = r[0];
                 let pings: [u8; 3] = if pad_id == 0x03 { [0x56, 0x55, 0x54] } else { [0x53, 0x52, 0x51] };
                 let clk = if r.len() >= 9 { (r[7] as u32) << 8 | r[8] as u32 } else { 0 };

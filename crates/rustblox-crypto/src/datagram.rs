@@ -58,7 +58,8 @@ pub fn datagram_open(key: &[u8; 32], frame: &[u8], last_counter: u64) -> Option<
     let mut sealed = Vec::with_capacity(ctlen + 16);
     sealed.extend_from_slice(&frame[..ctlen]);
     sealed.extend_from_slice(&frame[ctlen + 2..]);
-    for c in [near, near.wrapping_sub(1), near.wrapping_add(1)] {
+    for i in 0..17u32 {
+        let c = near.wrapping_add((i as i64 - 8) as u64);
         if let Ok(pt) = cipher.decrypt(&nonce(c), Payload::from(&sealed[..])) {
             return Some((pt, c));
         }
