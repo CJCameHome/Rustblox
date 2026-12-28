@@ -177,7 +177,7 @@ impl Client {
                         let marker = u32::from_le_bytes([p[1], p[2], p[3], p[4]]);
                         let ack = rustblox_protocol::join::build_marker_ack(marker);
                         if let Some(s) = self.session.as_mut() {
-                            s.send_unreliable(&ack);
+                            s.send_join_message(&ack, true);
                         }
                     }
                 }
