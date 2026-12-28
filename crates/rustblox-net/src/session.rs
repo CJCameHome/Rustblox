@@ -135,7 +135,7 @@ impl Session {
             rx_drops: 0,
             ack_seen: 0,
             rtx: Vec::new(),
-            rtx_budget: 96,
+            rtx_budget: if std::env::var("RBX_NO_RTX").is_ok() { 0 } else { 96 },
             created: Instant::now(),
         })
     }
@@ -696,6 +696,12 @@ impl Session {
                     String::new()
                 };
                 self.say(&format!("raknet: app message 0x{:02x}{} ({}B){}", id, sub, m.payload.len(), extra));
+                if id == 0x81 {
+                    self.say(&format!("raknet: 0x81 payload[:96]={}", m.payload[..m.payload.len().min(96)].iter().map(|b| format!("{:02x}", b)).collect::<String>()));
+                }
+                if id == 0x83 && m.payload.len() <= 80 {
+                    self.say(&format!("raknet: 83small age={:.1}s {}", self.created.elapsed().as_secs_f64(), m.payload.iter().map(|b| format!("{:02x}", b)).collect::<String>()));
+                }
                 self.handle_internal(&m.payload);
                 out.push(AppMessage { payload: m.payload });
             }
@@ -750,7 +756,7 @@ impl Session {
                 if ch.len() >= need {
                     let ctype = u32::from_le_bytes([ch[2], ch[3], ch[4], ch[5]]);
                     let clen = u32::from_le_bytes([ch[6], ch[7], ch[8], ch[9]]);
-                    self.say(&format!("raknet: 0x83/20 challenge type={} len={} wrapped={} age={:.1}s", ctype, clen, wrapped, self.created.elapsed().as_secs_f64()));
+                    self.say(&format!("raknet: 0x83/20 challenge type={} len={} wrapped={} age={:.1}s payload={}", ctype, clen, wrapped, self.created.elapsed().as_secs_f64(), payload[..payload.len().min(80)].iter().map(|b| format!("{:02x}", b)).collect::<String>()));
                     if ctype == 4 && clen == 8 {
                         let mut nonce = [0u8; 8];
                         nonce.copy_from_slice(&ch[10..18]);

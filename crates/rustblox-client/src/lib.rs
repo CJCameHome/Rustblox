@@ -46,6 +46,7 @@ pub struct Client {
     pub session: Option<Session>,
     pub stats: RunStats,
     stream: StreamState,
+    peer_refs: Vec<u32>,
     next_input: Instant,
     pub shared: std::sync::Arc<SharedState>,
 
@@ -62,6 +63,7 @@ impl Client {
             session: None,
             stats: RunStats::default(),
             stream: StreamState::default(),
+            peer_refs: Vec::new(),
             next_input: Instant::now(),
 
 
@@ -171,6 +173,20 @@ impl Client {
             if p.is_empty() {
                 continue;
             }
+            if p[0] == 0x81 {
+                // Collect candidate instance refs (u32le in 0x1000..0x100000) for RBX_A6_TRY_REF experiments.
+                let mut refs: Vec<u32> = Vec::new();
+                let mut i = 0;
+                while i + 4 <= p.len() {
+                    let v = u32::from_le_bytes([p[i], p[i+1], p[i+2], p[i+3]]);
+                    if (0x1000..0x100000).contains(&v) && !refs.contains(&v) {
+                        refs.push(v);
+                    }
+                    i += 1;
+                }
+                self.peer_refs = refs;
+                eprintln!("raknet: 0x81 refs {:?} ", self.peer_refs.iter().take(12).map(|r| format!("0x{:x}", r)).collect::<Vec<_>>());
+            }
             match p[0] {
                 0x84 => {
                     if p.len() >= 5 {
@@ -274,8 +290,17 @@ impl Client {
             };
             self.stats.messages_rx += msgs.len() as u64;
             self.handle_messages(msgs, &script);
-            if Instant::now() >= self.next_input {
+            if Instant::now() >= self.next_input && std::env::var("RBX_NO_INPUT").is_err() {
                 let mut frame = next_frame(&mut self.stream);
+                if let Ok(idx_s) = std::env::var("RBX_A6_TRY_REF") {
+                    if let Ok(idx) = idx_s.parse::<usize>() {
+                        if let Some(&r) = self.peer_refs.get(idx) {
+                            let tick = ((t0.elapsed().as_millis() as u64 * 240) / 1000) as u32;
+                            let dirs = [[0.0f64; 3]; 4];
+                            frame = rustblox_protocol::input::long_frame(tick, tick, r, &dirs, None);
+                        }
+                    }
+                }
                 if self.shared.hold_mask.load(std::sync::atomic::Ordering::SeqCst) != 0 {
                     let blk = rustblox_protocol::input::control_block(self.shared.hold_mask.load(std::sync::atomic::Ordering::SeqCst), self.shared.hold_values.load(std::sync::atomic::Ordering::SeqCst), 0, 0);
                     let f2 = rustblox_protocol::input::with_control(&frame, &blk);
@@ -287,7 +312,7 @@ impl Client {
                 self.next_input = Instant::now() + Duration::from_millis(75);
             }
             // 0x83/23 clock frame: session-relative 240 Hz tick, ~33ms gate.
-            if Instant::now() >= next_clock {
+            if Instant::now() >= next_clock && std::env::var("RBX_NO_CLOCK").is_err() {
                 let tick = ((t0.elapsed().as_millis() as u64 * 240) / 1000) as u32;
                 let mut f = vec![0x83u8, 0x23];
                 f.extend_from_slice(&tick.to_le_bytes());
@@ -298,7 +323,7 @@ impl Client {
                 next_clock = Instant::now() + Duration::from_millis(33);
             }
             // 0x83/05 liveness (450ms unreliable; paired reliable copy 900ms).
-            if Instant::now() >= next_ack05 {
+            if Instant::now() >= next_ack05 && std::env::var("RBX_NO_ACK05").is_err() {
                 let pair = Instant::now() >= next_ack05_pair;
                 next_ack05 = Instant::now() + Duration::from_millis(450);
                 if pair {
@@ -315,7 +340,7 @@ impl Client {
                 }
             }
             // 0x83/06 timing record (~263ms, reliable unordered).
-            if Instant::now() >= next_ack06 {
+            if Instant::now() >= next_ack06 && std::env::var("RBX_NO_ACK06").is_err() {
                 next_ack06 = Instant::now() + Duration::from_millis(263);
                 let uptime = t0.elapsed().as_millis() as u32;
                 let sess = uptime & 0xff_ffff;

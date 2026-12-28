@@ -119,9 +119,13 @@ Known limits (honest list):
   recovered wire shape in the reference material, so `POST /chat` returns
   501. Movement slot semantics (which ControlState slot is "forward") were
   also not recovered; `POST /input` takes an explicit slot mask.
-- Reliable retransmission (RTX queue) is not implemented; ACKs are sent but
-  unacked datagrams are not resent by this client.
-- Full DataModel/world replication rendering is out of scope: the client
+- Live sessions currently survive ~6-9s after join (challenge solved,
+  join data + replication received) before the RCC disconnects with
+  `0x15` code `0x010c` (DisconnectOnRemoteSysStats). Character spawn
+  upstream (`0x83/04` ready, long `0xA6` frames with the local
+  HumanoidRootPart ref, `0x83/0a` ownership, `0xA1` camera) is not yet
+  implemented — it needs replication parsing to locate the local
+  character. RTX, clock frames, and ack05/ack06 liveness streams are in.
   delivers application messages and answers transport-level messages. The
   `0x97` join-data stream is passed through as app messages.
 
