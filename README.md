@@ -126,8 +126,6 @@ Known limits (honest list):
   HumanoidRootPart ref, `0x83/0a` ownership, `0xA1` camera) is not yet
   implemented — it needs replication parsing to locate the local
   character. RTX, clock frames, and ack05/ack06 liveness streams are in.
-  delivers application messages and answers transport-level messages. The
-  `0x97` join-data stream is passed through as app messages.
 
 ## Tests / fixtures
 
