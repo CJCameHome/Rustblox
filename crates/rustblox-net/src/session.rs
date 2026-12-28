@@ -72,6 +72,7 @@ pub struct Session {
     pub datagrams_tx: u64,
     rx_drops: u64,
     ack_seen: u64,
+    created: Instant,
 }
 
 fn rand16() -> [u8; 16] {
@@ -124,6 +125,7 @@ impl Session {
             datagrams_tx: 0,
             rx_drops: 0,
             ack_seen: 0,
+            created: Instant::now(),
         })
     }
 
@@ -617,7 +619,21 @@ impl Session {
                     self.saw_net_settings = true;
                 }
                 if id == 0x97 || id == 0x83 {
-                    self.app_started = true;
+                let sub = if id == 0x83 && m.payload.len() > 1 {
+                    format!("/{:<2x}", m.payload[1])
+                } else {
+                    String::new()
+                };
+                let extra = if id == 0x15 || id == 0x95 {
+                    format!(
+                        " hex={} age={:.1}s",
+                        m.payload.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
+                        self.created.elapsed().as_secs_f64()
+                    )
+                } else {
+                    String::new()
+                };
+                self.say(&format!("raknet: app message 0x{:02x}{} ({}B){}", id, sub, m.payload.len(), extra));
                 }
                 self.say(&format!("raknet: app message 0x{:02x} ({}B){}", id, m.payload.len(), if id == 0x15 || id == 0x95 { format!(" hex={}", m.payload.iter().map(|b| format!("{:02x}", b)).collect::<String>()) } else { String::new() }));
                 self.handle_internal(&m.payload);
@@ -674,12 +690,14 @@ impl Session {
                 if ch.len() >= need {
                     let ctype = u32::from_le_bytes([ch[2], ch[3], ch[4], ch[5]]);
                     let clen = u32::from_le_bytes([ch[6], ch[7], ch[8], ch[9]]);
+                    self.say(&format!("raknet: 0x83/20 challenge type={} len={} wrapped={} age={:.1}s", ctype, clen, wrapped, self.created.elapsed().as_secs_f64()));
                     if ctype == 4 && clen == 8 {
                         let mut nonce = [0u8; 8];
                         nonce.copy_from_slice(&ch[10..18]);
                         let ans = rustblox_protocol::join::build_answer21(&nonce);
                         self.send_join_message(&ans, true);
                         self.answered21 = true;
+                        self.say("raknet: 0x83/21 type-4 answer sent");
                     }
                 }
             }
