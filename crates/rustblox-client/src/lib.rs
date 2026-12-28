@@ -223,7 +223,7 @@ impl Client {
                 .get("UserId")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
-            if uid != 0 && !self.cfg.cookie.is_empty() {
+            if uid != 0 && !self.cfg.cookie.is_empty() && std::env::var("RBX_SEND_HYDRATION").map(|v| v == "1").unwrap_or(false) {
                 if let Ok(fields) = self.http.fetch_player_hydration(uid, &self.cfg.cookie) {
                     if let (Some(dst), Some(src)) = (
                         jr.join_script.as_object_mut(),
@@ -237,14 +237,16 @@ impl Client {
             }
         }
         self.send_join_burst()?;
-        // Hydration push (0x83/0x04) right after join, best-effort.
+        // Hydration push (0x83/0x04): the legacy default shape carries
+        // another account's instance ref/event/nonce, which can get the
+        // session disconnected; only send it when explicitly enabled.
         if let Some(jr) = self.join.as_ref() {
             let uid = jr
                 .join_script
                 .get("UserId")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
-            if uid != 0 && !self.cfg.cookie.is_empty() {
+            if uid != 0 && !self.cfg.cookie.is_empty() && std::env::var("RBX_SEND_HYDRATION").map(|v| v == "1").unwrap_or(false) {
                 if let Ok((info, sig)) = self.http.fetch_player_hydration_raw(uid, &self.cfg.cookie) {
                     let msg = build_hydration_default(&info, &sig);
                     if let Some(s) = self.session.as_mut() {

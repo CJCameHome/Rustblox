@@ -619,7 +619,7 @@ impl Session {
                 if id == 0x97 || id == 0x83 {
                     self.app_started = true;
                 }
-                self.say(&format!("raknet: app message 0x{:02x} ({}B)", id, m.payload.len()));
+                self.say(&format!("raknet: app message 0x{:02x} ({}B){}", id, m.payload.len(), if id == 0x15 || id == 0x95 { format!(" hex={}", m.payload.iter().map(|b| format!("{:02x}", b)).collect::<String>()) } else { String::new() }));
                 self.handle_internal(&m.payload);
                 out.push(AppMessage { payload: m.payload });
             }
