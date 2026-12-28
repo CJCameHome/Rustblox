@@ -117,6 +117,7 @@ impl Client {
             port: t.udmux_port,
             rcc_ip,
             rcc_port: t.rcc_port,
+            rcc_data_port: t.server_port,
             join_token: t.token,
             peer_pub: t.peer_pub,
             handshake: hs,

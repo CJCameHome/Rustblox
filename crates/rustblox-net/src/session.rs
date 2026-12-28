@@ -25,6 +25,8 @@ pub struct SessionConfig {
     /// TLV2 RCC address (validated on Req1).
     pub rcc_ip: [u8; 4],
     pub rcc_port: u16,
+    /// TLV2 port for subtype-2 datagrams (ServerConnections[0].Port).
+    pub rcc_data_port: u16,
     pub join_token: [u8; 16],
     pub peer_pub: [u8; 32],
     pub handshake: HandshakeConfig,
@@ -69,6 +71,7 @@ pub struct Session {
     pub messages_rx: u64,
     pub datagrams_tx: u64,
     rx_drops: u64,
+    ack_seen: u64,
 }
 
 fn rand16() -> [u8; 16] {
@@ -120,10 +123,11 @@ impl Session {
             messages_rx: 0,
             datagrams_tx: 0,
             rx_drops: 0,
+            ack_seen: 0,
         })
     }
 
-    fn say(&self, m: &str) {
+    pub(crate) fn say(&self, m: &str) {
         if let Some(f) = &self.log {
             f(m);
         }
@@ -158,7 +162,11 @@ impl Session {
         let h = RuppHeader {
             token: *token,
             rcc_ip: self.cfg.rcc_ip,
-            rcc_port: self.cfg.rcc_port,
+            rcc_port: if sub == 0x02 && self.cfg.rcc_data_port != 0 {
+                self.cfg.rcc_data_port
+            } else {
+                self.cfg.rcc_port
+            },
         };
         let hdr_len = {
             // build with explicit subtype
@@ -582,7 +590,12 @@ impl Session {
         if let Some(h) = parse_datagram_header(&pt, pt.len()) {
             match h.kind {
                 DatagramKind::Ack | DatagramKind::Nak => {
-                    let _ = parse_ack_datagram(&pt, pt.len());
+                    if let Some(recs) = parse_ack_datagram(&pt, pt.len()) {
+                        self.ack_seen += 1;
+                        if self.ack_seen <= 6 {
+                            self.say(&format!("raknet: ACK datagram ({} records)", recs.len()));
+                        }
+                    }
                     return;
                 }
                 DatagramKind::Data => {

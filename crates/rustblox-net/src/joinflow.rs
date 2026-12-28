@@ -48,7 +48,9 @@ pub fn send_join_flow(
     seq: u16,
 ) -> Result<JoinFlowResult, String> {
     send_pre_join_probe(session, seq);
+    session.say("raknet: join burst: pre-join pads+pings sent");
     session.send_join_message(&CAP21, true);
+    session.say("raknet: join burst: 0x83/21 cap frame sent");
 
     let tmpl_owned: Vec<u8>;
     let tmpl: &[u8] = match template90 {
@@ -73,6 +75,7 @@ fn send_with_template(
     let j90 = build90(tmpl, join_script, reply, place_id)?;
     let msg90 = sealed_message(0x90, &j90.body, &K_KEY90, K_STATE90);
     let sent_90 = session.send_join_message(&msg90, true);
+    session.say(&format!("raknet: join burst: 0x90 sent ({}B, {} datagrams)", msg90.len(), sent_90));
 
     let t2 = le32(&tmpl[tmpl.len() - 16..]);
     let t3 = le32(&tmpl[tmpl.len() - 12..]);
@@ -82,6 +85,7 @@ fn send_with_template(
     let rng = u32::from_le_bytes(rb);
     let msg92 = build92(rng, v9);
     session.send_join_message(&msg92, true);
+    session.say("raknet: join burst: 0x92 sent");
 
     let mut sent_8a = 0;
     let uid = join_script.get("UserId").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -101,5 +105,6 @@ fn send_with_template(
     session.send_acks();
     let msg8f = build8f("");
     session.send_join_message(&msg8f, true);
+    session.say("raknet: join burst: 0x8f sent");
     Ok(JoinFlowResult { sent_90, sent_8a })
 }
