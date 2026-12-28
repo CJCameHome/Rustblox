@@ -679,6 +679,8 @@ impl Session {
                     self.saw_net_settings = true;
                 }
                 if id == 0x97 || id == 0x83 {
+                    self.app_started = true;
+                }
                 let sub = if id == 0x83 && m.payload.len() > 1 {
                     format!("/{:<2x}", m.payload[1])
                 } else {
@@ -694,8 +696,6 @@ impl Session {
                     String::new()
                 };
                 self.say(&format!("raknet: app message 0x{:02x}{} ({}B){}", id, sub, m.payload.len(), extra));
-                }
-                self.say(&format!("raknet: app message 0x{:02x} ({}B){}", id, m.payload.len(), if id == 0x15 || id == 0x95 { format!(" hex={}", m.payload.iter().map(|b| format!("{:02x}", b)).collect::<String>()) } else { String::new() }));
                 self.handle_internal(&m.payload);
                 out.push(AppMessage { payload: m.payload });
             }
