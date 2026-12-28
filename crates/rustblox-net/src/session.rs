@@ -39,6 +39,13 @@ pub struct AppMessage {
     pub payload: Vec<u8>,
 }
 
+struct RtxEntry {
+    plain: Vec<u8>,
+    due: Instant,
+    dgram_id: u32,
+    tries: i32,
+}
+
 pub struct Session {
     sock: UdpSocket,
     peer: SocketAddr,
@@ -72,6 +79,8 @@ pub struct Session {
     pub datagrams_tx: u64,
     rx_drops: u64,
     ack_seen: u64,
+    rtx: Vec<RtxEntry>,
+    rtx_budget: i32,
     created: Instant,
 }
 
@@ -125,6 +134,8 @@ impl Session {
             datagrams_tx: 0,
             rx_drops: 0,
             ack_seen: 0,
+            rtx: Vec::new(),
+            rtx_budget: 96,
             created: Instant::now(),
         })
     }
@@ -265,6 +276,50 @@ impl Session {
 
     // --- sending -----------------------------------------------------------
 
+    fn queue_rtx(&mut self, plain: &[u8]) {
+        if self.rtx_budget <= 0 || plain.len() < 4 || plain.len() > 1200 {
+            return;
+        }
+        self.rtx_budget -= 1;
+        if self.rtx.len() > 160 {
+            self.rtx.remove(0);
+        }
+        let dgram_id = (plain[1] as u32) | ((plain[2] as u32) << 8) | ((plain[3] as u32) << 16);
+        self.rtx.push(RtxEntry {
+            plain: plain.to_vec(),
+            due: Instant::now() + Duration::from_millis(180),
+            dgram_id,
+            tries: 0,
+        });
+    }
+
+    fn ack_rtx(&mut self, ids: &[u32]) {
+        self.rtx.retain(|e| !ids.contains(&e.dgram_id));
+    }
+
+    fn process_rtx(&mut self) {
+        if self.rtx.is_empty() || !self.data_ready {
+            return;
+        }
+        let now = Instant::now();
+        let mut i = 0;
+        while i < self.rtx.len() {
+            let due = self.rtx[i].due <= now && self.rtx[i].tries < 3;
+            if due {
+                let mut plain = self.rtx[i].plain.clone();
+                plain[1] = (self.dgram_no & 0xff) as u8;
+                plain[2] = ((self.dgram_no >> 8) & 0xff) as u8;
+                plain[3] = ((self.dgram_no >> 16) & 0xff) as u8;
+                self.rtx[i].dgram_id = self.dgram_no;
+                self.rtx[i].tries += 1;
+                self.rtx[i].due = now + Duration::from_millis(180);
+                self.seal_send(&plain, true);
+            }
+            i += 1;
+        }
+        self.rtx.retain(|e| e.tries < 3);
+    }
+
     fn seal_send(&mut self, plain: &[u8], advance_dgram: bool) -> bool {
         let frame = match datagram_seal(&self.keys.data_tx, self.tx_ctr, plain) {
             Some(f) => f,
@@ -307,6 +362,7 @@ impl Session {
             Reliability::Reliable
         };
         let d = self.build_msg_datagram(data, rel);
+        self.queue_rtx(&d);
         let ok = self.seal_send(&d, true);
         if ok {
             self.rel_msg = self.rel_msg.wrapping_add(1);
@@ -349,6 +405,7 @@ impl Session {
         d.extend_from_slice(&split_id.to_be_bytes());
         d.extend_from_slice(&index.to_be_bytes());
         d.extend_from_slice(data);
+        self.queue_rtx(&d);
         self.seal_send(&d, true)
     }
 
@@ -485,6 +542,7 @@ impl Session {
                 break;
             }
         }
+        self.process_rtx();
         // flush acks opportunistically
         if !self.pending_acks.is_empty() && self.data_ready {
             let _ = self.send_acks();
@@ -593,6 +651,8 @@ impl Session {
             match h.kind {
                 DatagramKind::Ack | DatagramKind::Nak => {
                     if let Some(recs) = parse_ack_datagram(&pt, pt.len()) {
+                        let ids = rustblox_protocol::raknet::expand_acks(&recs);
+                        self.ack_rtx(&ids);
                         self.ack_seen += 1;
                         if self.ack_seen <= 6 {
                             self.say(&format!("raknet: ACK datagram ({} records)", recs.len()));
