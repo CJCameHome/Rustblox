@@ -263,6 +263,9 @@ impl Client {
             .unwrap_or(Value::Null);
         let t0 = Instant::now();
         let mut next_clock = Instant::now();
+        let mut next_ack05 = Instant::now();
+        let mut next_ack05_pair = Instant::now();
+        let mut next_ack06 = Instant::now();
         while Instant::now() < deadline && !self.shared.stop.load(std::sync::atomic::Ordering::SeqCst) {
             let msgs = {
                 let s = self.session.as_mut().ok_or("session gone")?;
@@ -292,6 +295,33 @@ impl Client {
                     s.send_join_message(&f, true);
                 }
                 next_clock = Instant::now() + Duration::from_millis(33);
+            }
+            // 0x83/05 liveness (450ms unreliable; paired reliable copy 900ms).
+            if Instant::now() >= next_ack05 {
+                let pair = Instant::now() >= next_ack05_pair;
+                next_ack05 = Instant::now() + Duration::from_millis(450);
+                if pair {
+                    next_ack05_pair = Instant::now() + Duration::from_millis(900);
+                }
+                let ms = t0.elapsed().as_millis() as u32;
+                let unrel = rustblox_protocol::ack83::ack05(ms, 0.0, 0.0, rustblox_protocol::ack83::K_DEFAULT_V, false);
+                if let Some(s) = self.session.as_mut() {
+                    s.send_unreliable(&unrel);
+                    if pair {
+                        let rel = rustblox_protocol::ack83::ack05(ms, 0.0, 0.0, rustblox_protocol::ack83::K_DEFAULT_V, true);
+                        s.send_join_message(&rel, true);
+                    }
+                }
+            }
+            // 0x83/06 timing record (~263ms, reliable unordered).
+            if Instant::now() >= next_ack06 {
+                next_ack06 = Instant::now() + Duration::from_millis(263);
+                let uptime = t0.elapsed().as_millis() as u32;
+                let sess = uptime & 0xff_ffff;
+                let rec = rustblox_protocol::ack83::ack06(uptime, sess.wrapping_sub(2), sess.wrapping_sub(1), sess, 0, 0, -(sess as i32));
+                if let Some(s) = self.session.as_mut() {
+                    s.send_reliable(&rec, false);
+                }
             }
         }
         Ok(std::mem::take(&mut self.stats))
