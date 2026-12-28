@@ -63,6 +63,8 @@ pub struct Session {
     app_started: bool,
     saw_net_settings: bool,
     answered21: bool,
+    accept10_q2: [u8; 8],
+    have_accept10: bool,
     pub log: Option<Box<dyn Fn(&str) + Send>>,
     pub messages_rx: u64,
     pub datagrams_tx: u64,
@@ -111,6 +113,8 @@ impl Session {
             app_started: false,
             saw_net_settings: false,
             answered21: false,
+            accept10_q2: [0; 8],
+            have_accept10: false,
             log: None,
             messages_rx: 0,
             datagrams_tx: 0,
@@ -400,7 +404,7 @@ impl Session {
         ok
     }
 
-    pub fn send_new_incoming(&mut self, accept10_q2: Option<[u8; 8]>) -> bool {
+    pub fn send_new_incoming(&mut self) -> bool {
         if !self.data_ready {
             return false;
         }
@@ -425,19 +429,25 @@ impl Session {
             addr(&mut d, [255, 255, 255, 255], 0);
         }
         let mut tail = [0u8; 24];
-        if let Some(q2) = accept10_q2 {
-            tail[..8].copy_from_slice(&q2);
+        // Native extension (IDA sub_447C0BC): u64 #1 = second u64 of the
+        // server 0x10 extension (echoed verbatim), u64 #2 = uptime ms,
+        // u64 #3 = CLOCK_REALTIME us — all big-endian on the wire.
+        let echo: [u8; 8] = if self.have_accept10 {
+            self.accept10_q2
         } else {
-            let mut r = [0u8; 3];
-            getrandom::getrandom(&mut r).ok();
-            tail[5..8].copy_from_slice(&r);
-        }
-        // NOTE: native writes u64 fields big-endian; approximate with elapsed-ish values.
+            [0; 8]
+        };
+        tail[..8].copy_from_slice(&echo);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let up_ms = (now.as_millis() as u64) & 0xFFFF_FFFF;
+        let rt_us = now.as_micros() as u64;
+        tail[8..16].copy_from_slice(&up_ms.to_be_bytes());
+        tail[16..24].copy_from_slice(&rt_us.to_be_bytes());
         d.extend_from_slice(&tail);
         self.send_reliable(&d, true)
     }
-
-    // --- receiving ---------------------------------------------------------
 
     /// Pump sockets for up to `timeout`; returns completed app messages.
     pub fn pump(&mut self, timeout: Duration) -> Vec<AppMessage> {
@@ -536,6 +546,7 @@ impl Session {
                         self.data_ready = true;
                         self.tx_ctr = DATA_COUNTER_BASE;
                         self.rx_ctr = DATA_COUNTER_BASE;
+                        self.have_session = true;
                         self.say("raknet: Reply2 tag verified; datagram keys installed");
                     }
                 }
@@ -576,12 +587,17 @@ impl Session {
             self.messages_rx += 1;
             if !m.payload.is_empty() {
                 let id = m.payload[0];
+                if id == 0x10 && m.payload.len() >= 96 {
+                    self.accept10_q2.copy_from_slice(&m.payload[88..96]);
+                    self.have_accept10 = true;
+                }
                 if id == 0x93 {
                     self.saw_net_settings = true;
                 }
                 if id == 0x97 || id == 0x83 {
                     self.app_started = true;
                 }
+                self.say(&format!("raknet: app message 0x{:02x} ({}B)", id, m.payload.len()));
                 self.handle_internal(&m.payload);
                 out.push(AppMessage { payload: m.payload });
             }

@@ -138,22 +138,24 @@ impl Client {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u16)
             .unwrap_or(0));
+        // Native sequence: 0x09, pump ~600ms (the server's 0x10 lands in
+        // this window and is stored for the 0x13 echo), ACKs, 0x13, then the
+        // join burst immediately (no 0x93 wait by default).
         {
             let s = self.session.as_mut().ok_or("no session")?;
             s.send_connection_request();
-            s.send_new_incoming(None);
         }
-        let deadline = Instant::now() + Duration::from_millis(1500);
-        loop {
-            let (msgs, done) = {
+        {
+            let msgs = {
                 let s = self.session.as_mut().ok_or("no session")?;
-                let m = s.pump(Duration::from_millis(200));
-                (m, s.saw_net_settings())
+                s.pump(Duration::from_millis(600))
             };
             self.handle_messages(msgs, &Value::Null);
-            if done || Instant::now() >= deadline {
-                break;
-            }
+        }
+        {
+            let s = self.session.as_mut().ok_or("no session")?;
+            s.send_acks();
+            s.send_new_incoming();
         }
         let jr = self.join.as_ref().ok_or("no join")?;
         let (js, reply) = (jr.join_script.clone(), jr.reply.clone());
