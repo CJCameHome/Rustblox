@@ -149,6 +149,9 @@ fn main() {
                             props += 1;
                             store.apply_prop(&table, p);
                         }
+                        ChainItem::Delta0d(recs) | ChainItem::Batch0b(recs) => {
+                            for r in recs { store.apply_record(r); }
+                        }
                         ChainItem::Clock(_) => clocks += 1,
                         _ => {}
                     }

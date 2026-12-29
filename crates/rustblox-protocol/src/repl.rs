@@ -1174,6 +1174,10 @@ pub enum ChainItem {
     Event { entity: u32, event: u16 },
     Ref01(u32),
     Ack0a(Vec<Ack0aRecord>),
+    /// 0x0d delta entries (snapshot records from the compressed batch).
+    Delta0d(Vec<JoinRecord>),
+    /// 0x0b/0x25 entry batches (records: ref1/class/props/ref2).
+    Batch0b(Vec<JoinRecord>),
     /// Item types consumed for extent only (04 marker, 10, 1b, 1c, 0e...).
     Skipped(u8),
 }
@@ -1186,6 +1190,268 @@ pub struct WalkResult {
     pub stop_off: usize,
     pub end_off: usize,
     pub err: Option<String>,
+}
+
+
+fn read_triplet_extent(c: &mut Cursor) -> Res<()> {
+    let f = c.u8()?;
+    if f != 0 {
+        c.take(12)?;
+    } else {
+        c.take(3)?;
+    }
+    Ok(())
+}
+
+/// Element run shared by 0x0d/0x25: `[u8 flags][payload?]* while flags&8`.
+fn elems_run(c: &mut Cursor) -> Res<()> {
+    loop {
+        let flags = c.u8()?;
+        if flags & 0xF7 == 0 {
+            let vf = c.u8()?;
+            c.take(if vf != 0 { 12 } else { 3 })?;
+        }
+        if flags & 8 == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// 0x05/0x06 timing item extent (walker session bits: bit11=false,
+/// bit15=true; flags&8 is unmapped and fails).
+fn item05_extent(c: &mut Cursor) -> Res<()> {
+    let flags = c.u8()?;
+    c.take(8)?;
+    c.take(4)?;
+    if flags & 1 != 0 {
+        c.take(24)?;
+    }
+    c.take(4)?;
+    c.take(4)?;
+    let tail = c.u8()?;
+    if tail > 1 {
+        return Ok(()); // dropped natively, chain continues
+    }
+    if flags & 0x10 != 0 {
+        c.take(4)?;
+    }
+    if flags & 8 != 0 {
+        return Err("05 flags&8 unmapped".into());
+    }
+    Ok(())
+}
+
+/// 0x0d item: `[u32 N]([u32 comp][u32 decomp][zstd -> N records])?`
+/// then the element run. Returns (records, bytes used).
+fn item0d_extent(c: &mut Cursor, schema: &JoinSchema) -> Res<Vec<JoinRecord>> {
+    let b = c.take(4)?.to_vec();
+    let n = u32le(&b);
+    let mut records = Vec::new();
+    if n != 0 {
+        let b = c.take(4)?.to_vec();
+        let comp = u32le(&b) as usize;
+        let b = c.take(4)?.to_vec();
+        let decomp = u32le(&b);
+        if decomp > MAX_DECOMP {
+            return Err("0d decomp too big".into());
+        }
+        let fr = c.take(comp)?.to_vec();
+        if comp < 4 || &fr[..4] != b"\x28\xb5\x2f\xfd" {
+            return Err("0d zstd magic missing".into());
+        }
+        let inner = zstd_decompress(&fr, decomp as usize)?;
+        if n as usize > inner.len() {
+            return Err("0d count exceeds decomp bytes".into());
+        }
+        let mut off = 0usize;
+        for k in 0..n {
+            let (rec, used) = parse_join_record(&inner[off..], schema)
+                .map_err(|e| format!("0d record {k} at offset {off}: {e}"))?;
+            if used == 0 {
+                return Err("0d record consumed zero bytes".into());
+            }
+            records.push(rec);
+            off += used;
+        }
+    }
+    elems_run(c)?;
+    Ok(records)
+}
+
+/// 0x0b batch head shared by 0x0b/0x25 items (tag_rules=false entries):
+/// `[u32 N]([u32 comp][u32 decomp][zstd entries])?`.
+fn item0b_into(c: &mut Cursor, schema: &JoinSchema) -> Res<Vec<JoinRecord>> {
+    let b = c.take(4)?.to_vec();
+    let n = u32le(&b);
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let b = c.take(4)?.to_vec();
+    let comp = u32le(&b) as usize;
+    let b = c.take(4)?.to_vec();
+    let decomp = u32le(&b);
+    if decomp > MAX_DECOMP {
+        return Err("0b decomp too big".into());
+    }
+    let src = c.take(comp)?.to_vec();
+    let inner = if decomp == 0 {
+        if comp != 0 {
+            return Err("0b batch payload with zero decomp".into());
+        }
+        Vec::new()
+    } else {
+        zstd_decompress(&src, decomp as usize)?
+    };
+    if n as usize > inner.len() {
+        return Err("0b entry count exceeds payload".into());
+    }
+    let mut records = Vec::new();
+    let mut ec = Cursor::new(&inner);
+    for i in 0..n {
+        let (lo, id) = read_guid(&mut ec)?;
+        let b = ec.take(2)?.to_vec();
+        let cls = u16le(&b);
+        if cls as usize >= schema.classes.len() {
+            return Err(format!("0b entry {i} class {cls} out of range"));
+        }
+        let class = &schema.classes[cls as usize];
+        let props = read_prop_loop(&mut ec, &class.name, &class.members, false)?;
+        let (plo, parent) = read_guid(&mut ec)?;
+        records.push(JoinRecord {
+            lo,
+            id: id as u32,
+            cls,
+            props,
+            plo,
+            parent,
+        });
+    }
+    Ok(records)
+}
+
+fn skip11_blob(c: &mut Cursor) -> Res<()> {
+    let b = c.take(4)?.to_vec();
+    let comp = u32le(&b) as usize;
+    let b = c.take(4)?.to_vec();
+    if u32le(&b) > MAX_DECOMP {
+        return Err("11 blob decomp too big".into());
+    }
+    c.take(comp)?;
+    Ok(())
+}
+
+fn skip11_str32(c: &mut Cursor) -> Res<()> {
+    let b = c.take(4)?.to_vec();
+    let len = u32le(&b) as usize;
+    if len > (64usize << 20) {
+        return Err("11 string too big".into());
+    }
+    c.take(len)?;
+    Ok(())
+}
+
+fn skip11_str_var(c: &mut Cursor) -> Res<()> {
+    let len = c.varint()? as usize;
+    if len > (64usize << 20) {
+        return Err("11 string too big".into());
+    }
+    c.take(len)?;
+    Ok(())
+}
+
+/// 0x11 appearance item extent (version-gated fields; values skipped).
+fn item11_extent(c: &mut Cursor) -> Res<()> {
+    let b = c.take(4)?.to_vec();
+    let v = u32le(&b);
+    if v >= 9 {
+        c.take(8)?;
+    }
+    let do_a = v >= 9 || v == 8;
+    if do_a {
+        let present = c.u8()?;
+        if present != 0 {
+            skip11_blob(c)?;
+            skip11_str_var(c)?;
+        }
+    }
+    if do_a || v >= 7 {
+        c.take(4)?;
+        skip11_blob(c)?;
+        skip11_str_var(c)?;
+    }
+    if v >= 7 || v == 6 {
+        c.take(8)?;
+        let mut ns = [0u32; 4];
+        for slot in ns.iter_mut() {
+            let b = c.take(4)?.to_vec();
+            *slot = u32le(&b);
+            if *slot as usize > c.left() {
+                return Err("11 count overruns".into());
+            }
+        }
+        if ns[0] as usize > c.left() / 12 {
+            return Err("11 n1 overruns".into());
+        }
+        for _ in 0..ns[0] {
+            skip11_str32(c)?;
+            c.take(8)?;
+        }
+        for k in 1..4 {
+            if ns[k] as usize > c.left() / 9 {
+                return Err("11 nK overruns".into());
+            }
+            for _ in 0..ns[k] {
+                skip11_str_var(c)?;
+                c.take(8)?;
+            }
+        }
+    }
+    if v >= 3 {
+        let has_x = c.u8()?;
+        if has_x != 0 {
+            c.take(24)?;
+        }
+    }
+    {
+        let enter = c.u8()?;
+        if enter == 0 {
+            let mut guard = 0usize;
+            loop {
+                skip11_str32(c)?;
+                c.take(12)?;
+                let cont = c.u8()?;
+                guard += 1;
+                if guard > c.data.len() {
+                    return Err("11 loop1 overruns".into());
+                }
+                if cont != 0 {
+                    break;
+                }
+            }
+        }
+    }
+    {
+        let enter = c.u8()?;
+        if enter == 0 {
+            let mut guard = 0usize;
+            loop {
+                skip11_str32(c)?;
+                c.take(4)?;
+                c.take(4)?;
+                let cont = c.u8()?;
+                guard += 1;
+                if guard > c.data.len() {
+                    return Err("11 loop2 overruns".into());
+                }
+                if cont != 0 {
+                    break;
+                }
+            }
+        }
+    }
+    c.take(20)?;
+    Ok(())
 }
 
 fn walk_at(
@@ -1331,6 +1597,272 @@ fn walk_at(
                     "0x1c nested chain stopped at 0x{:02x} (off {})",
                     nested.stop_type, nested.stop_off
                 ));
+            }
+            0x05 | 0x06 => {
+                if depth > 0 {
+                    let width = if ty == 0x05 { 43 } else { 47 };
+                    if body.len() - item_off < width {
+                        fail!(format!("truncated client timing item at offset {item_off}"));
+                    }
+                    i = item_off + width;
+                } else {
+                    let mut c = Cursor::new(&body[i..]);
+                    match item05_extent(&mut c) {
+                        Ok(()) => i += c.off(),
+                        Err(e) => fail!(format!("0x05 item at offset {i}: {e}")),
+                    }
+                }
+                out.push(ChainItem::Skipped(ty));
+            }
+            0x0d => {
+                let mut c = Cursor::new(&body[i..]);
+                match item0d_extent(&mut c, schema) {
+                    Ok(recs) => {
+                        i += c.off();
+                        out.push(ChainItem::Delta0d(recs));
+                    }
+                    Err(e) => fail!(format!("0x0d item at offset {i}: {e}")),
+                }
+            }
+            0x0b => {
+                let mut c = Cursor::new(&body[i..]);
+                match item0b_into(&mut c, schema) {
+                    Ok(recs) => {
+                        i += c.off();
+                        out.push(ChainItem::Batch0b(recs));
+                    }
+                    Err(e) => fail!(format!("0x0b item at offset {i}: {e}")),
+                }
+            }
+            0x25 => {
+                let mut c = Cursor::new(&body[i..]);
+                let step = (|| -> Res<Vec<JoinRecord>> {
+                    let recs = item0b_into(&mut c, schema)?;
+                    elems_run(&mut c)?;
+                    read_guid(&mut c)?;
+                    c.take(4)?;
+                    c.u8()?;
+                    Ok(recs)
+                })();
+                match step {
+                    Ok(recs) => {
+                        i += c.off();
+                        out.push(ChainItem::Batch0b(recs));
+                    }
+                    Err(e) => fail!(format!("0x25 item at offset {i}: {e}")),
+                }
+            }
+            0x11 => {
+                let mut c = Cursor::new(&body[i..]);
+                match item11_extent(&mut c) {
+                    Ok(()) => {
+                        i += c.off();
+                        out.push(ChainItem::Skipped(ty));
+                    }
+                    Err(e) => fail!(format!("0x11 item at offset {i}: {e}")),
+                }
+            }
+            0x20 => {
+                let mut c = Cursor::new(&body[i..]);
+                let step = (|| -> Res<()> {
+                    c.take(4)?;
+                    let b = c.take(4)?.to_vec();
+                    let len = u32le(&b) as usize;
+                    c.take(len)?;
+                    Ok(())
+                })();
+                match step {
+                    Ok(()) => {
+                        i += c.off();
+                        out.push(ChainItem::Skipped(ty));
+                    }
+                    Err(e) => fail!(format!("0x20 item at offset {i}: {e}")),
+                }
+            }
+            0x13 => {
+                let mut c = Cursor::new(&body[i..]);
+                let step = (|| -> Res<()> {
+                    read_guid(&mut c)?;
+                    read_guid(&mut c)?;
+                    Ok(())
+                })();
+                match step {
+                    Ok(()) => {
+                        i += c.off();
+                        out.push(ChainItem::Skipped(ty));
+                    }
+                    Err(e) => fail!(format!("0x13 item at offset {i}: {e}")),
+                }
+            }
+            0x15 => {
+                let mut c = Cursor::new(&body[i..]);
+                let step = (|| -> Res<()> {
+                    read_guid(&mut c)?;
+                    c.bytes()?;
+                    c.bytes()?;
+                    Ok(())
+                })();
+                match step {
+                    Ok(()) => {
+                        i += c.off();
+                        out.push(ChainItem::Skipped(ty));
+                    }
+                    Err(e) => fail!(format!("0x15 item at offset {i}: {e}")),
+                }
+            }
+            0x29 => {
+                let mut c = Cursor::new(&body[i..]);
+                let step = (|| -> Res<()> {
+                    let b = c.take(4)?.to_vec();
+                    let n = u32le(&b) as usize;
+                    if n > c.left() / 2 {
+                        return Err("29 count exceeds remaining".into());
+                    }
+                    for _ in 0..n {
+                        read_guid(&mut c)?;
+                        c.u8()?;
+                    }
+                    Ok(())
+                })();
+                match step {
+                    Ok(()) => {
+                        i += c.off();
+                        out.push(ChainItem::Skipped(ty));
+                    }
+                    Err(e) => fail!(format!("0x29 item at offset {i}: {e}")),
+                }
+            }
+            0x09 => {
+                let mut c = Cursor::new(&body[i..]);
+                match c.u8() {
+                    Ok(4) => {
+                        i += c.off();
+                        out.push(ChainItem::Skipped(ty));
+                    }
+                    Ok(_) => {
+                        stop_type = ty;
+                        stop_off = item_off;
+                        break;
+                    }
+                    Err(e) => fail!(format!("0x09 item at offset {i}: {e}")),
+                }
+            }
+            0x14 | 0x18 => {
+                let mut c = Cursor::new(&body[i..]);
+                let step = (|| -> Res<()> {
+                    read_triplet_extent(&mut c)?;
+                    c.take(4)?;
+                    c.take(4)?;
+                    Ok(())
+                })();
+                match step {
+                    Ok(()) => {
+                        i += c.off();
+                        out.push(ChainItem::Skipped(ty));
+                    }
+                    Err(e) => fail!(format!("0x{:02x} item at offset {i}: {e}", ty)),
+                }
+            }
+            0x19 => {
+                let mut c = Cursor::new(&body[i..]);
+                let step = (|| -> Res<()> {
+                    c.take(12)?;
+                    c.take(8)?;
+                    c.take(4)?;
+                    Ok(())
+                })();
+                match step {
+                    Ok(()) => {
+                        i += c.off();
+                        out.push(ChainItem::Skipped(ty));
+                    }
+                    Err(e) => fail!(format!("0x19 item at offset {i}: {e}")),
+                }
+            }
+            0x1a => {
+                let mut c = Cursor::new(&body[i..]);
+                let step = (|| -> Res<()> {
+                    c.take(4)?;
+                    read_triplet_extent(&mut c)?;
+                    c.take(4)?;
+                    c.take(4)?;
+                    c.u8()?;
+                    c.u8()?;
+                    if c.left() >= 4 {
+                        c.take(4)?;
+                    }
+                    Ok(())
+                })();
+                match step {
+                    Ok(()) => {
+                        i += c.off();
+                        out.push(ChainItem::Skipped(ty));
+                    }
+                    Err(e) => fail!(format!("0x1a item at offset {i}: {e}")),
+                }
+            }
+            0x1d | 0x1e => {
+                let mut c = Cursor::new(&body[i..]);
+                match read_guid(&mut c) {
+                    Ok(_) => {
+                        i += c.off();
+                        out.push(ChainItem::Skipped(ty));
+                    }
+                    Err(e) => fail!(format!("0x{:02x} item at offset {i}: {e}", ty)),
+                }
+            }
+            0x1f => {
+                let mut c = Cursor::new(&body[i..]);
+                let a = c.u8().unwrap_or(0);
+                let step = (|| -> Res<bool> {
+                    c.u8()?;
+                    if a == 1 || a == 2 {
+                        return Ok(false);
+                    }
+                    let b = c.take(4)?.to_vec();
+                    let len = u32le(&b) as usize;
+                    if len > 0x40000 {
+                        return Ok(true);
+                    }
+                    c.take(len)?;
+                    Ok(false)
+                })();
+                match step {
+                    Ok(true) => {
+                        stop_type = ty;
+                        stop_off = item_off;
+                        break;
+                    }
+                    Ok(false) => {
+                        i += c.off();
+                        out.push(ChainItem::Skipped(ty));
+                    }
+                    Err(e) => fail!(format!("0x1f item at offset {i}: {e}")),
+                }
+            }
+            0x24 | 0x28 => {
+                if body.len() - i < 4 {
+                    fail!(format!("truncated 0x{ty:02x} item at offset {i}"));
+                }
+                i += 4;
+                out.push(ChainItem::Skipped(ty));
+            }
+            0x26 => {
+                let mut c = Cursor::new(&body[i..]);
+                match c.varint() {
+                    Ok(_) => {
+                        i += c.off();
+                        out.push(ChainItem::Skipped(ty));
+                    }
+                    Err(e) => fail!(format!("0x26 item at offset {i}: {e}")),
+                }
+            }
+            0x27 => {
+                if body.len() - i < 64 {
+                    fail!(format!("truncated 0x27 item at offset {i}"));
+                }
+                i += 64;
+                out.push(ChainItem::Skipped(ty));
             }
             _ => {
                 stop_type = ty;
@@ -1601,6 +2133,36 @@ impl InstanceStore {
 
     pub fn children_of(&self, parent: i64) -> &[u32] {
         self.children.get(&parent).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    /// Resolve just the local Player instance id (Players.LocalPlayer
+    /// prop, else the Player-class instance whose UserId matches).
+    pub fn resolve_player_id(&self, schema: &JoinSchema, user_id: u64) -> Option<u32> {
+        for (id, inst) in &self.instances {
+            if matches!(
+                schema.classes.get(inst.cls as usize).map(|c| c.name.as_str()),
+                Some("Players")
+            ) {
+                if let Some(lp) = self.prop_ref(*id, "LocalPlayer") {
+                    return Some(lp as u32);
+                }
+            }
+        }
+        if user_id > 0 {
+            for (id, inst) in &self.instances {
+                let is_player = schema
+                    .classes
+                    .get(inst.cls as usize)
+                    .map(|c| c.name.as_str())
+                    == Some("Player");
+                if is_player
+                    && self.prop_i64(*id, "UserId").map(|v| v as u64) == Some(user_id)
+                {
+                    return Some(*id);
+                }
+            }
+        }
+        None
     }
 
     /// Resolve the local player -> character -> HumanoidRootPart chain.

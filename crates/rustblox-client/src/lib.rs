@@ -66,6 +66,13 @@ pub struct Client {
     pre_schema: Vec<Vec<u8>>,
     resolved: Option<ResolvedLocal>,
     sent_dynamic: bool,
+    a1_server_tick: u32,
+    player_id: Option<u32>,
+    peer_id: u32,
+    world_ready_at: Option<Instant>,
+    reqchar_sent: u32,
+    reqchar_since: Option<Instant>,
+    boot_clock: Instant,
     user_id: u64,
     peer_refs: Vec<u32>,
     sent_8304: bool,
@@ -91,6 +98,13 @@ impl Client {
             pre_schema: Vec::new(),
             resolved: None,
             sent_dynamic: false,
+            a1_server_tick: 0,
+            player_id: None,
+            peer_id: 1,
+            world_ready_at: None,
+            reqchar_sent: 0,
+            reqchar_since: None,
+            boot_clock: Instant::now(),
             user_id: 0,
             peer_refs: Vec::new(),
             sent_8304: false,
@@ -260,6 +274,11 @@ impl Client {
                         match it {
                             ChainItem::Spawn(sp) => self.store.apply_spawn(sp),
                             ChainItem::Prop(pr) => self.store.apply_prop(&self.prop_table, pr),
+                            ChainItem::Delta0d(recs) | ChainItem::Batch0b(recs) => {
+                                for r in recs {
+                                    self.store.apply_record(r);
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -272,7 +291,45 @@ impl Client {
     }
 
     fn try_resolve(&mut self) {
-        if self.resolved.is_some() || self.user_id == 0 {
+        if self.user_id == 0 {
+            return;
+        }
+        if self.world_ready_at.is_none()
+            && self.schema.is_some()
+            && !self.store.instances.is_empty()
+        {
+            self.world_ready_at = Some(Instant::now());
+        }
+        if self.player_id.is_none() {
+            if let Some(pid) = self
+                .schema
+                .as_ref()
+                .and_then(|s| self.store.resolve_player_id(s, self.user_id))
+            {
+                eprintln!("raknet: local player resolved ref=0x{pid:x}");
+                self.player_id = Some(pid);
+                // Immediate RequestCharacter: the RCC's spawn window after
+                // streaming the Player record is short; the backup timer
+                // in the run loop alone fires after the disconnect lands.
+                let disabled =
+                    std::env::var("RBX_REQCHAR").map(|v| v == "0").unwrap_or(false)
+                        || std::env::var("RBX_NO_REQCHAR").is_ok();
+                if !disabled && self.reqchar_sent == 0 && self.resolved.is_none() {
+                    self.reqchar_sent += 1;
+                    self.reqchar_since = Some(Instant::now());
+                    let req = rustblox_protocol::ack83::request_character(pid, self.peer_id);
+                    if let Some(s) = self.session.as_mut() {
+                        s.send_join_message(&req, true);
+                    }
+                    eprintln!(
+                        "raknet: request-character (0x83/08) #{} sent for ref 0x{pid:x} ({}B, immediate)",
+                        self.reqchar_sent,
+                        req.len()
+                    );
+                }
+            }
+        }
+        if self.resolved.is_some() {
             return;
         }
         let r = self
@@ -297,10 +354,28 @@ impl Client {
             return;
         }
         self.sent_8304 = true;
+        // Live-clock variant: same shape/position as the captured native
+        // record but with this session's clock/tick (RBX_8304_CAPTURED=1
+        // sends the captured bytes verbatim for A/B).
+        let frame: Vec<u8> = if std::env::var("RBX_8304_CAPTURED").is_ok() {
+            SPAWN_BOOTSTRAP_8304.to_vec()
+        } else {
+            let ms = self.boot_clock.elapsed().as_millis() as u32;
+            let tick = ((ms as u64 * 240) / 1000) as u32;
+            rustblox_protocol::ack83::ready_with_transform(
+                ms,
+                tick,
+                60.067,
+                47.235,
+                28.067,
+                0,
+                f32::from_bits(0x441a_fb80),
+            )
+        };
         if let Some(s) = self.session.as_mut() {
-            s.send_join_message(&SPAWN_BOOTSTRAP_8304, true);
+            s.send_join_message(&frame, true);
         }
-        eprintln!("raknet: 0x83/04 spawn bootstrap sent (55B)");
+        eprintln!("raknet: 0x83/04 spawn bootstrap sent ({}B)", frame.len());
     }
 
     fn handle_messages(&mut self, msgs: Vec<rustblox_net::AppMessage>, _script: &Value) {
@@ -325,6 +400,26 @@ impl Client {
             }
             if p[0] == 0x97 {
                 self.send_spawn_bootstrap();
+            }
+            if p[0] == 0x81 && p.len() >= 9 {
+                // PeerInit: 7 flag bytes, then LEB128 assigned peer id.
+                let mut v: u64 = 0;
+                let mut shift = 0u32;
+                let mut val: u64 = 0;
+                for &b in &p[8..] {
+                    val |= ((b & 0x7f) as u64) << shift;
+                    shift += 7;
+                    if b & 0x80 == 0 {
+                        break;
+                    }
+                }
+                v = val;
+                if v > 0 && v < 0xFFFF_FFFF {
+                    self.peer_id = v as u32;
+                }
+            }
+            if p[0] == 0xA1 && p.len() >= 5 {
+                self.a1_server_tick = u32::from_le_bytes([p[1], p[2], p[3], p[4]]);
             }
             self.apply_replication(&p);
             match p[0] {
@@ -427,6 +522,10 @@ impl Client {
         let mut next_ack0a = Instant::now();
         let mut ack0a_pick: usize = 0;
         let mut ack0a_frames: u64 = 0;
+        let mut next_a1 = Instant::now();
+        let mut next_clock_ping: Option<Instant> = None;
+        let mut ping_rng: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut last_a1_tick: u32 = 0;
         while Instant::now() < deadline && !self.shared.stop.load(std::sync::atomic::Ordering::SeqCst) {
             let msgs = {
                 let s = self.session.as_mut().ok_or("session gone")?;
@@ -504,6 +603,109 @@ impl Client {
                     }
                 }
             }
+            // Clock-sync burst (0x51..0x56 client-initiated, every 5s;
+            // first burst 2s after the world appears).
+            if self.schema.is_some() && std::env::var("RBX_NO_CLOCK_PING").is_err() {
+                let due = match next_clock_ping {
+                    None => {
+                        next_clock_ping = Some(Instant::now() + Duration::from_millis(2000));
+                        false
+                    }
+                    Some(t) => Instant::now() >= t,
+                };
+                if due {
+                    next_clock_ping = Some(Instant::now() + Duration::from_millis(5000));
+                    let session_ms = t0.elapsed().as_millis() as u64;
+                    let system_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let clk = session_ms as u32;
+                    if let Some(s) = self.session.as_mut() {
+                        for id in [0x51u8, 0x52, 0x53] {
+                            let p = rustblox_protocol::ack83::clock_ping9(id, clk);
+                            s.send_unreliable(&p);
+                        }
+                        for id in [0x54u8, 0x55, 0x56] {
+                            ping_rng ^= ping_rng << 13;
+                            ping_rng ^= ping_rng >> 7;
+                            ping_rng ^= ping_rng << 17;
+                            let p = rustblox_protocol::ack83::clock_ping25(
+                                id,
+                                system_ms,
+                                session_ms,
+                                ping_rng as u32,
+                            );
+                            s.send_unreliable(&p);
+                        }
+                    }
+                }
+            }
+            // RequestCharacter (0x83/08): if the RCC has not replicated
+            // our Character within 3s of world ready, ask for it (16B,
+            // reliable-ordered); one follow-up 15s later.
+            {
+                let disabled = std::env::var("RBX_REQCHAR").map(|v| v == "0").unwrap_or(false)
+                    || std::env::var("RBX_NO_REQCHAR").is_ok();
+                let world_ready = self.world_ready_at.is_some()
+                    && self.schema.is_some()
+                    && self.player_id.is_some();
+                if !disabled
+                    && world_ready
+                    && self.resolved.is_none()
+                    && self.reqchar_sent < 2
+                {
+                    if self.reqchar_since.is_none() {
+                        self.reqchar_since = Some(Instant::now());
+                    }
+                    let since = self.reqchar_since.expect("just set");
+                    let fast = std::env::var("RBX_REQCHAR").map(|v| v == "1").unwrap_or(false);
+                    let delay = if self.reqchar_sent == 0 {
+                        if fast { 0.2 } else { 3.0 }
+                    } else {
+                        15.0
+                    };
+                    if since.elapsed().as_secs_f64() >= delay {
+                        self.reqchar_since = Some(Instant::now());
+                        self.reqchar_sent += 1;
+                        let pid = self.player_id.expect("player checked");
+                        let req = rustblox_protocol::ack83::request_character(pid, self.peer_id);
+                        if let Some(s) = self.session.as_mut() {
+                            s.send_join_message(&req, true);
+                        }
+                        eprintln!(
+                            "raknet: request-character (0x83/08) #{} sent for ref 0x{pid:x} ({}B)",
+                            self.reqchar_sent,
+                            req.len()
+                        );
+                    }
+                } else if self.resolved.is_some() {
+                    self.reqchar_since = None;
+                }
+            }
+            // 0xA1 empty keepalive every 5s once the world exists
+            // (native InstanceStateSender idle form; the RCC's sysstats
+            // watchdog ends sessions that never send it).
+            if self.schema.is_some()
+                && std::env::var("RBX_NO_A1").is_err()
+                && Instant::now() >= next_a1
+            {
+                next_a1 = Instant::now() + Duration::from_millis(5000);
+                let mut tick = t0.elapsed().as_millis() as u32 + 140;
+                if tick <= last_a1_tick {
+                    tick = last_a1_tick + 1;
+                }
+                last_a1_tick = tick;
+                let ack = if self.a1_server_tick != 0 {
+                    !self.a1_server_tick
+                } else {
+                    0x7fff_ffff
+                };
+                let f = rustblox_protocol::ack83::isr_empty(tick, ack);
+                if let Some(s) = self.session.as_mut() {
+                    s.send_unreliable(&f);
+                }
+            }
             if self.schema.is_some()
                 && Instant::now() >= self.next_input
                 && std::env::var("RBX_NO_INPUT").is_err()
@@ -558,7 +760,10 @@ impl Client {
                     .as_ref()
                     .and_then(|r| r.hrp_pos)
                     .map(|p| (p[0], p[2]))
-                    .unwrap_or((0.0, 0.0));
+                    // Pre-spawn fallback: the captured Crossroads spawn
+                    // point, matching the bootstrap transform (a (0,0)
+                    // report contradicts the spawn claim).
+                    .unwrap_or((60.067, 28.067));
                 let unrel = rustblox_protocol::ack83::ack05(ms, px, pz, rustblox_protocol::ack83::K_DEFAULT_V, false);
                 if let Some(s) = self.session.as_mut() {
                     s.send_unreliable(&unrel);

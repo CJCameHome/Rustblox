@@ -371,7 +371,21 @@ impl Session {
         d
     }
 
+    fn tx_log(&self, tag: &str, data: &[u8], extra: &str) {
+        if std::env::var("RBX_TX_LOG").is_ok() {
+            self.say(&format!(
+                "raknet: TX {tag} id=0x{:02x} len={} {extra} ord={} rel={} dgram={}",
+                data.first().copied().unwrap_or(0),
+                data.len(),
+                self.ord_idx,
+                self.rel_msg,
+                self.dgram_no
+            ));
+        }
+    }
+
     pub fn send_reliable(&mut self, data: &[u8], ordered: bool) -> bool {
+        self.tx_log(if ordered { "rel-ord" } else { "rel" }, data, "");
         if !self.data_ready || data.is_empty() || data.len() > 1200 {
             return false;
         }
@@ -393,6 +407,7 @@ impl Session {
     }
 
     pub fn send_unreliable(&mut self, data: &[u8]) -> bool {
+        self.tx_log("unrel", data, "");
         if !self.data_ready || data.is_empty() || data.len() > 1200 {
             return false;
         }
