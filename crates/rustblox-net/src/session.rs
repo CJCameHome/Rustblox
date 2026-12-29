@@ -81,6 +81,10 @@ pub struct Session {
     ack_seen: u64,
     rtx: Vec<RtxEntry>,
     rtx_budget: i32,
+    dump_seq: u64,
+    pad_replies: [u32; 2],
+    kal_last_ms: [i64; 8],
+    kal_replies: u32,
     created: Instant,
 }
 
@@ -136,6 +140,10 @@ impl Session {
             ack_seen: 0,
             rtx: Vec::new(),
             rtx_budget: if std::env::var("RBX_NO_RTX").is_ok() { 0 } else { 96 },
+            dump_seq: 0,
+            pad_replies: [0; 2],
+            kal_last_ms: [-1; 8],
+            kal_replies: 0,
             created: Instant::now(),
         })
     }
@@ -143,6 +151,17 @@ impl Session {
     pub(crate) fn say(&self, m: &str) {
         if let Some(f) = &self.log {
             f(m);
+        }
+    }
+
+    fn dump_payload(&mut self, id: u8, payload: &[u8]) {
+        if let Ok(dir) = std::env::var("RBX_DUMP_DIR") {
+            let n = self.dump_seq;
+            self.dump_seq += 1;
+            let path = format!("{}/dump_{:02x}_{}.bin", dir, id, n);
+            if std::fs::write(&path, payload).is_err() {
+                self.say(&format!("dump write failed: {}", path));
+            }
         }
     }
 
@@ -669,6 +688,7 @@ impl Session {
         let completed = self.rx.on_datagram(&pt);
         for m in completed {
             self.messages_rx += 1;
+            self.dump_payload(m.payload[0], &m.payload);
             if !m.payload.is_empty() {
                 let id = m.payload[0];
                 if id == 0x10 && m.payload.len() >= 96 {
@@ -708,41 +728,132 @@ impl Session {
         }
     }
 
+    fn mirror_keepalive(&mut self, payload: &[u8]) {
+        let id = payload[0];
+        let size = payload.len();
+        #[derive(PartialEq)]
+        enum Form {
+            Small9,
+            Small25,
+            BigPad,
+        }
+        let form = if size == 9 && (id == 0x00 || (0x51..=0x53).contains(&id)) {
+            Form::Small9
+        } else if size == 25 && (id == 0x03 || (0x54..=0x56).contains(&id)) {
+            Form::Small25
+        } else if size > 64 && (id == 0x00 || id == 0x03) {
+            Form::BigPad
+        } else {
+            return;
+        };
+        let out_id: u8 = match form {
+            Form::Small9 if (0x51..=0x53).contains(&id) => 0x00,
+            Form::Small25 if (0x54..=0x56).contains(&id) => 0x03,
+            _ => id,
+        };
+        let ms = self.created.elapsed().as_millis() as u32;
+        let clk24 = ms & 0xFF_FFFF;
+        if form == Form::BigPad {
+            let slot = if out_id == 0x03 { 1 } else { 0 };
+            self.pad_replies[slot] += 1;
+            if self.pad_replies[slot] > 3 {
+                return;
+            }
+        } else {
+            // Throttle is keyed by the PROBE id (0x00/0x03/0x51..0x56),
+            // bound before the reply-id remap in the reference.
+            let slot = match id {
+                0x00 => 0,
+                0x03 => 1,
+                0x51 => 2,
+                0x52 => 3,
+                0x53 => 4,
+                0x54 => 5,
+                0x55 => 6,
+                0x56 => 7,
+                _ => 0,
+            };
+            let last = self.kal_last_ms[slot];
+            if last >= 0 && (ms as i64 - last) < 20 {
+                return;
+            }
+            self.kal_last_ms[slot] = ms as i64;
+        }
+        let mut r = payload.to_vec();
+        if form == Form::BigPad && r.len() >= 25 {
+            for b in r.iter_mut() {
+                *b = 0;
+            }
+            r[0] = out_id;
+            r[6] = (clk24 >> 16) as u8;
+            r[7] = (clk24 >> 8) as u8;
+            r[8] = clk24 as u8;
+            if out_id == 0x03 {
+                r[14] = (ms >> 24) as u8;
+                r[15] = (ms >> 16) as u8;
+                r[16] = (ms >> 8) as u8;
+                r[17] = ms as u8;
+                r[18] = 0x06;
+                r[19] = 0x5f;
+                let mut rnd = [0u8; 5];
+                getrandom::getrandom(&mut rnd).ok();
+                r[20..25].copy_from_slice(&rnd);
+            }
+        } else if size == 9 {
+            r[0] = out_id;
+            r[5] = 0;
+            r[6] = 0;
+            r[7] = (clk24 >> 8) as u8;
+            r[8] = clk24 as u8;
+        } else if size == 25 {
+            r[0] = out_id;
+            r[14] = (ms >> 24) as u8;
+            r[15] = (ms >> 16) as u8;
+            r[16] = (ms >> 8) as u8;
+            r[17] = ms as u8;
+        } else {
+            r[0] = out_id;
+        }
+        self.kal_replies += 1;
+        if self.kal_replies <= 40 {
+            self.say(&format!("raknet: mirror tx 0x{:02x} ({}B) #{}\n", out_id, r.len(), self.kal_replies));
+        }
+        if form == Form::BigPad {
+            let sent = self.send_join_message(&r, false);
+            if sent <= 0 {
+                return;
+            }
+            if !self.app_started && r.len() >= 9 {
+                let pings: [u8; 3] = if out_id == 0x03 {
+                    [0x56, 0x55, 0x54]
+                } else {
+                    [0x53, 0x52, 0x51]
+                };
+                for pid in pings {
+                    let p = vec![
+                        pid, 0, 0, 0, 0, 0,
+                        (clk24 >> 16) as u8, (clk24 >> 8) as u8, clk24 as u8,
+                    ];
+                    let _ = self.send_unreliable(&p);
+                }
+            }
+        } else {
+            let _ = self.send_unreliable(&r);
+        }
+    }
+
     fn handle_internal(&mut self, payload: &[u8]) {
         if payload.is_empty() {
             return;
         }
         let id = payload[0];
-        // Keepalive/pad mirror (simplified from the reference).
-        let is_pad9 = matches!(id, 0x00 | 0x51 | 0x52 | 0x53 | 0x54 | 0x55 | 0x56);
-        let big_pad = payload.len() >= 100 && (id == 0x00 || id == 0x03);
-        if is_pad9 && payload.len() == 9 {
-            let out_id = match id {
-                0x00 => 0x03,
-                0x51 => 0x54,
-                0x52 => 0x55,
-                0x53 => 0x56,
-                _ => id,
-            };
-            let mut r = payload.to_vec();
-            r[0] = out_id;
-            let _ = self.send_unreliable(&r);
-            return;
-        }
-        if big_pad {
-            let out_id = if id == 0x03 { 0x03 } else { 0x00 };
-            let mut r = payload.to_vec();
-            r[0] = out_id;
-            let _ = self.send_join_message(&r, false);
-            if !self.app_started && !self.saw_net_settings {
-                let pad_id = r[0];
-                let pings: [u8; 3] = if pad_id == 0x03 { [0x56, 0x55, 0x54] } else { [0x53, 0x52, 0x51] };
-                let clk = if r.len() >= 9 { (r[7] as u32) << 8 | r[8] as u32 } else { 0 };
-                for pid in pings {
-                    let p = vec![pid, 0, 0, 0, 0, 0, ((clk >> 16) & 0xff) as u8, ((clk >> 8) & 0xff) as u8, (clk & 0xff) as u8];
-                    let _ = self.send_unreliable(&p);
-                }
-            }
+        // Keepalive/pad mirror (port of the reference mirrorKeepalive):
+        // the RCC pings with 0x00/0x51..0x53 (9B), 0x03/0x54..0x56 (25B)
+        // and MTU pads; each gets a reply carrying OUR clock, never an
+        // echo of the server's bytes (echoing its timestamp leaves the
+        // MTU/time handshake permanently open and ends the session).
+        if std::env::var("RBX_NO_MIRROR").is_err() {
+            self.mirror_keepalive(payload);
         }
         // 0x83/20 one-shot challenge (bare or wrapped in 0x83/23 clock tick).
         if id == 0x83 && !self.answered21 {

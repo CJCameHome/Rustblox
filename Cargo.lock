@@ -1001,6 +1001,7 @@ name = "rustblox-protocol"
 version = "0.1.0"
 dependencies = [
  "rustblox-crypto",
+ "ruzstd",
  "serde_json",
 ]
 

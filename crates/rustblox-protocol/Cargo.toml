@@ -9,3 +9,4 @@ description = "Roblox RakNet/RUPP transport and join-message wire codecs"
 [dependencies]
 rustblox-crypto.workspace = true
 serde_json.workspace = true
+ruzstd.workspace = true

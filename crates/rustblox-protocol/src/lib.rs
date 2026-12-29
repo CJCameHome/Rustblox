@@ -11,6 +11,7 @@ pub mod consts;
 pub mod join;
 pub mod input;
 pub mod ack83;
+pub mod repl;
 
 pub use bytes::{
     compact_varint_encode, compact_varint_decode, leb128_encode, frame_encode,
