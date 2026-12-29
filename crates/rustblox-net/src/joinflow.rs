@@ -49,7 +49,8 @@ pub fn send_join_flow(
 ) -> Result<JoinFlowResult, String> {
     send_pre_join_probe(session, seq);
     session.say("raknet: join burst: pre-join pads+pings sent");
-    session.send_join_message(&CAP21, true);
+    let cap_ordered = std::env::var("RBX_CAP21_UNORDERED").is_err();
+    session.send_join_message(&CAP21, cap_ordered);
     session.say("raknet: join burst: 0x83/21 cap frame sent");
 
     let tmpl_owned: Vec<u8>;
@@ -73,6 +74,9 @@ fn send_with_template(
     _seq: u16,
 ) -> Result<JoinFlowResult, String> {
     let j90 = build90(tmpl, join_script, reply, place_id)?;
+    if let Ok(path) = std::env::var("RBX_DUMP_90") {
+        let _ = std::fs::write(&path, &j90.json);
+    }
     let msg90 = sealed_message(0x90, &j90.body, &K_KEY90, K_STATE90);
     let sent_90 = session.send_join_message(&msg90, true);
     session.say(&format!("raknet: join burst: 0x90 sent ({}B, {} datagrams)", msg90.len(), sent_90));

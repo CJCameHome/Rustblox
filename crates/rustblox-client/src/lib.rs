@@ -374,6 +374,18 @@ impl Client {
         };
         if let Some(s) = self.session.as_mut() {
             s.send_join_message(&frame, true);
+            if std::env::var("RBX_8305_JOIN").is_ok() {
+                // Captured native 0x83/05 spawn physics (45B), sent right
+                // after the bootstrap at the next ordered slot.
+                const PHYS: [u8; 45] = [
+                    0x83, 0x05, 0x16, 0x9f, 0x0d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x9f, 0x0d,
+                    0x00, 0x00, 0x9f, 0x45, 0x70, 0x42, 0xc7, 0xf0, 0x3c, 0x42, 0x77, 0x8a, 0xe0,
+                    0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x98, 0x0d, 0x00,
+                    0x00, 0x80, 0xfb, 0x1a, 0x44, 0x00,
+                ];
+                s.send_join_message(&PHYS, true);
+                eprintln!("raknet: 0x83/05 spawn physics sent (45B)");
+            }
         }
         eprintln!("raknet: 0x83/04 spawn bootstrap sent ({}B)", frame.len());
     }
@@ -434,6 +446,7 @@ impl Client {
                 }
                 0x9B => {
                     let job = self.cfg.job_id.clone();
+                    let solve_t0 = Instant::now();
                     match rustblox_challenge::solve_message(&p, &job) {
                         Ok(ans) => {
                             self.stats.challenges_solved += 1;
@@ -444,6 +457,7 @@ impl Client {
                             if let Some(s) = self.session.as_mut() {
                                 s.send_join_message(&resp, true);
                             }
+                            eprintln!("raknet: 0x9B solved in {}ms", solve_t0.elapsed().as_millis());
                             self.send_spawn_bootstrap();
                         }
                         Err(e) => {

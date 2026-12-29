@@ -189,6 +189,15 @@ fn main() {
                         }
                     }
                 }
+                println!("  Models with Humanoid child:");
+                for (id, inst) in &store.instances {
+                    let cn = s.classes.get(inst.cls as usize).map(|c| c.name.as_str()).unwrap_or("?");
+                    if cn != "Model" { continue; }
+                    let has_hum = store.children_of(*id as i64).iter().any(|ch| store.class_name(s, *ch) == Some("Humanoid"));
+                    if has_hum {
+                        println!("    Model 0x{id:x} name={:?} parent={} parentcls={:?}", store.prop_name(s, *id), inst.parent, if inst.parent>=0 { store.class_name(s, inst.parent as u32) } else { None });
+                    }
+                }
                 for (id, inst) in &store.instances {
                     let cn = s.classes.get(inst.cls as usize).map(|c| c.name.as_str()).unwrap_or("?");
                     if cn == "Player" || cn == "Players" {

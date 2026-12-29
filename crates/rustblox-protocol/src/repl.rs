@@ -2219,7 +2219,43 @@ impl InstanceStore {
                 }
             }
         }
-        let character_id = character?;
+        // Fallback (native spawn path): the avatar Model is a direct
+        // Workspace child named after the player, carrying a Humanoid.
+        // Player.Character is set by native client code, never replicated.
+        let character_id = match character {
+            Some(c) => c,
+            None => {
+                let pname = self.prop_name(schema, player);
+                let mut found: Option<u32> = None;
+                if let Some(pn) = pname.as_deref() {
+                    for (id, inst) in &self.instances {
+                        let is_model = schema
+                            .classes
+                            .get(inst.cls as usize)
+                            .map(|c| c.name.as_str())
+                            == Some("Model");
+                        if !is_model {
+                            continue;
+                        }
+                        if self.prop_name(schema, *id).as_deref() != Some(pn) {
+                            continue;
+                        }
+                        let has_humanoid = self.children_of(*id as i64).iter().any(|ch| {
+                            self.instances
+                                .get(ch)
+                                .and_then(|ci| schema.classes.get(ci.cls as usize))
+                                .map(|c| c.name.as_str())
+                                == Some("Humanoid")
+                        });
+                        if has_humanoid {
+                            found = Some(*id);
+                            break;
+                        }
+                    }
+                }
+                found?
+            }
+        };
         // HumanoidRootPart child by Name.
         let mut hrp: Option<u32> = None;
         for child in self.children_of(character_id as i64).to_vec() {
