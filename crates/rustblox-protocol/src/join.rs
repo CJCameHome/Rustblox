@@ -418,6 +418,12 @@ fn mix_answer21(mut x: u64) -> u64 {
 
 /// The 0x83/21 type-4 answer to the RCC's one-shot 0x83/20 challenge.
 pub fn build_answer21(nonce: &[u8; 8]) -> Vec<u8> {
+    build_answer21_typed(nonce, 4)
+}
+
+/// Same construction with a caller-chosen type word (type-3 sysstats
+/// attestation answer experiment).
+pub fn build_answer21_typed(nonce: &[u8; 8], ty: u32) -> Vec<u8> {
     let a4 = u64::from_le_bytes(*nonce);
     let q0 = a4 ^ 0xB0D2_CD16_A458_708B;
     let q1 = (q0.wrapping_add(a4)) ^ 0xFF;
@@ -437,7 +443,7 @@ pub fn build_answer21(nonce: &[u8; 8]) -> Vec<u8> {
     let q2 = s;
 
     let mut header = [0u8; 32];
-    header[0..4].copy_from_slice(&4u32.to_le_bytes());
+    header[0..4].copy_from_slice(&ty.to_le_bytes());
     header[4..8].copy_from_slice(&578u32.to_le_bytes());
     header[8..16].copy_from_slice(&q0.to_le_bytes());
     header[16..24].copy_from_slice(&q1.to_le_bytes());
@@ -449,7 +455,7 @@ pub fn build_answer21(nonce: &[u8; 8]) -> Vec<u8> {
     let q3 = s;
 
     let mut a = vec![0x83u8, 0x21];
-    a.extend_from_slice(&4u32.to_le_bytes());
+    a.extend_from_slice(&ty.to_le_bytes());
     a.extend_from_slice(&578u32.to_le_bytes());
     for v in [q0, q1, q2, q3] {
         a.extend_from_slice(&v.to_le_bytes());

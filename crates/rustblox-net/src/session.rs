@@ -882,13 +882,23 @@ impl Session {
                     let blob = &payload[pos + 9..pos + 9 + 48];
                     if blob != self.type3_echoed.as_slice() {
                         self.type3_echoed = blob.to_vec();
-                        let mut f = vec![0x83u8, 0x21];
-                        f.extend_from_slice(&3u32.to_le_bytes());
-                        f.extend_from_slice(&48u32.to_le_bytes());
-                        f.extend_from_slice(blob);
-                        f.push(0x00);
-                        self.send_join_message(&f, true);
-                        self.say("raknet: 0x83/21 type-3 echo sent (pump-time)");
+                        let mode = std::env::var("RBX_TYPE3_MODE").unwrap_or_default();
+                        if mode == "echo" {
+                            let mut f = vec![0x83u8, 0x21];
+                            f.extend_from_slice(&3u32.to_le_bytes());
+                            f.extend_from_slice(&48u32.to_le_bytes());
+                            f.extend_from_slice(blob);
+                            f.push(0x00);
+                            self.send_join_message(&f, true);
+                            self.say("raknet: 0x83/21 type-3 echo sent (pump-time)");
+                        } else {
+                            // Typed answer21: nonce = first 8 token bytes.
+                            let mut nonce = [0u8; 8];
+                            nonce.copy_from_slice(&blob[16..24]);
+                            let f = rustblox_protocol::join::build_answer21_typed(&nonce, 3);
+                            self.send_join_message(&f, true);
+                            self.say("raknet: 0x83/21 type-3 answer sent (pump-time)");
+                        }
                     }
                 }
             }
