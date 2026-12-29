@@ -45,7 +45,7 @@ fn main() {
                             s.shared.len(),
                             s.slots.iter().filter(|v| !v.is_empty()).count()
                         );
-                        for cn in ["Players", "Player", "Model", "Humanoid", "HumanoidRootPart", "BasePart"] {
+                        for cn in ["Players", "Player", "Model", "Humanoid", "HumanoidRootPart", "BasePart", "SpawnLocation", "Part", "MeshPart"] {
                             println!("  class {cn}: {:?}", s.class_index(cn));
                         }
                         for (ci, cls) in s.classes.iter().enumerate() {
@@ -60,6 +60,11 @@ fn main() {
                             for (i, m) in s.classes[mi].members.iter().enumerate() {
                                 println!("  Model[{i}] {} tag={}", m.name, m.tag);
                             }
+                        }
+                        if let Some((ci, ei)) = s.event_lookup(0x13) {
+                            let cls = &s.classes[ci];
+                            let ev = &cls.events[ei];
+                            println!("  event 0x13 = {}.{} params={:?}", cls.name, ev.name, ev.params);
                         }
                         if let Some(pi) = s.class_index("Player") {
                             let cls = &s.classes[pi];
@@ -170,6 +175,15 @@ fn main() {
         }
     }
     println!("store instances={}", store.instances.len());
+    if let Some(s) = schema.as_ref() {
+        let n = store.instances.values().filter(|i| s.classes.get(i.cls as usize).map(|c| c.name.as_str()) == Some("SpawnLocation")).count();
+        println!("SpawnLocation instances: {n}");
+        for (id, inst) in &store.instances {
+            if s.classes.get(inst.cls as usize).map(|c| c.name.as_str()) == Some("SpawnLocation") {
+                println!("  SL 0x{id:x} name={:?} cframe={:?}", store.prop_name(s, *id), store.prop_cframe(*id, "CFrame"));
+            }
+        }
+    }
     if let Some(s) = schema.as_ref() {
         match store.resolve_local(s, user_id) {
             Some(r) => println!(

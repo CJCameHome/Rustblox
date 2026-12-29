@@ -66,6 +66,7 @@ pub struct Client {
     pre_schema: Vec<Vec<u8>>,
     resolved: Option<ResolvedLocal>,
     sent_dynamic: bool,
+    sent_early_ready: bool,
     a1_server_tick: u32,
     player_id: Option<u32>,
     peer_id: u32,
@@ -99,6 +100,7 @@ impl Client {
             pre_schema: Vec::new(),
             resolved: None,
             sent_dynamic: false,
+            sent_early_ready: false,
             a1_server_tick: 0,
             player_id: None,
             peer_id: 1,
@@ -554,6 +556,65 @@ impl Client {
             };
             self.stats.messages_rx += msgs.len() as u64;
             self.handle_messages(msgs, &script);
+            // Early ready claim: 500ms after world-ready, send
+            // ready_with_transform at the SpawnLocation transform (or the
+            // captured spawn point) even before the character resolves.
+            if !self.sent_early_ready
+                && std::env::var("RBX_NO_DYNAMIC_EARLY").is_err()
+                && self
+                    .world_ready_at
+                    .map(|t| t.elapsed() >= Duration::from_millis(500))
+                    .unwrap_or(false)
+            {
+                self.sent_early_ready = true;
+                let pos = self
+                    .schema
+                    .as_ref()
+                    .and_then(|schema| {
+                        self.store
+                            .instances
+                            .iter()
+                            .find(|(_, inst)| {
+                                schema
+                                    .classes
+                                    .get(inst.cls as usize)
+                                    .map(|c| c.name.as_str())
+                                    == Some("SpawnLocation")
+                            })
+                            .and_then(|(id, _)| self.store.prop_cframe(*id, "CFrame"))
+                    })
+                    .unwrap_or([60.067, 47.235, 28.067]);
+                let ms = t0.elapsed().as_millis() as u32;
+                let tick = ((ms as u64 * 240) / 1000) as u32;
+                let ready = rustblox_protocol::ack83::ready_with_transform(
+                    ms,
+                    tick,
+                    pos[0],
+                    pos[1],
+                    pos[2],
+                    0,
+                    f32::from_bits(0x441a_fb80),
+                );
+                let phys = rustblox_protocol::ack83::physics_batch_clocked(
+                    ms,
+                    ms,
+                    ms + 3,
+                    pos[0],
+                    pos[1],
+                    pos[2],
+                    0,
+                    0.0,
+                );
+                if let Some(s) = self.session.as_mut() {
+                    s.send_join_message(&ready, true);
+                    s.send_unreliable(&phys);
+                    s.send_join_message(&phys, true);
+                }
+                eprintln!(
+                    "raknet: early dynamic ready sent pos={:?} ms={}",
+                    pos, ms
+                );
+            }
             // World-driven bootstrap: once the local character resolves,
             // claim spawn with the real transform (the captured bootstrap
             // alone does not link the character on this job).
