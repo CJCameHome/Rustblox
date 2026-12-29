@@ -85,6 +85,7 @@ pub struct Session {
     pad_replies: [u32; 2],
     kal_last_ms: [i64; 8],
     kal_replies: u32,
+    type3_echoed: Vec<u8>,
     created: Instant,
 }
 
@@ -144,6 +145,7 @@ impl Session {
             pad_replies: [0; 2],
             kal_last_ms: [-1; 8],
             kal_replies: 0,
+            type3_echoed: Vec::new(),
             created: Instant::now(),
         })
     }
@@ -869,6 +871,27 @@ impl Session {
         // MTU/time handshake permanently open and ends the session).
         if std::env::var("RBX_NO_MIRROR").is_err() {
             self.mirror_keepalive(payload);
+        }
+        // 0x83/20 type-3 sysstats attestation blob may arrive embedded in
+        // a chain item (0x20 sized blob, kind=3, 48B). Echo it back at
+        // once as a 0x83/21 type-3 frame (pump-time, before batching lag).
+        if id == 0x83 && !(payload.len() > 1 && payload[1] == 0x16) && std::env::var("RBX_NO_TYPE3_ECHO").is_err() {
+            const PAT: [u8; 9] = [0x20, 0x03, 0x00, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00];
+            if payload.len() >= 9 + 48 {
+                if let Some(pos) = payload.windows(9).position(|w| w == PAT) {
+                    let blob = &payload[pos + 9..pos + 9 + 48];
+                    if blob != self.type3_echoed.as_slice() {
+                        self.type3_echoed = blob.to_vec();
+                        let mut f = vec![0x83u8, 0x21];
+                        f.extend_from_slice(&3u32.to_le_bytes());
+                        f.extend_from_slice(&48u32.to_le_bytes());
+                        f.extend_from_slice(blob);
+                        f.push(0x00);
+                        self.send_join_message(&f, true);
+                        self.say("raknet: 0x83/21 type-3 echo sent (pump-time)");
+                    }
+                }
+            }
         }
         // 0x83/20 one-shot challenge (bare or wrapped in 0x83/23 clock tick).
         if id == 0x83 && !self.answered21 {

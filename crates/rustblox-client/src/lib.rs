@@ -69,6 +69,7 @@ pub struct Client {
     a1_server_tick: u32,
     player_id: Option<u32>,
     peer_id: u32,
+    type3_echoed: Vec<u8>,
     world_ready_at: Option<Instant>,
     reqchar_sent: u32,
     reqchar_since: Option<Instant>,
@@ -101,6 +102,7 @@ impl Client {
             a1_server_tick: 0,
             player_id: None,
             peer_id: 1,
+            type3_echoed: Vec::new(),
             world_ready_at: None,
             reqchar_sent: 0,
             reqchar_since: None,
@@ -274,6 +276,11 @@ impl Client {
                         match it {
                             ChainItem::Spawn(sp) => self.store.apply_spawn(sp),
                             ChainItem::Prop(pr) => self.store.apply_prop(&self.prop_table, pr),
+                            ChainItem::Blob20 { .. } => {
+                                // Type-3 attestation echo is handled at pump
+                                // time in the session layer (batch processing
+                                // here is too late vs the server deadline).
+                            }
                             ChainItem::Delta0d(recs) | ChainItem::Batch0b(recs) => {
                                 for r in recs {
                                     self.store.apply_record(r);

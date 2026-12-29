@@ -1174,6 +1174,8 @@ pub enum ChainItem {
     Event { entity: u32, event: u16 },
     Ref01(u32),
     Ack0a(Vec<Ack0aRecord>),
+    /// 0x20 sized blob item (a = kind word, blob = payload).
+    Blob20 { kind: u32, blob: Vec<u8> },
     /// 0x0d delta entries (snapshot records from the compressed batch).
     Delta0d(Vec<JoinRecord>),
     /// 0x0b/0x25 entry batches (records: ref1/class/props/ref2).
@@ -1664,17 +1666,18 @@ fn walk_at(
             }
             0x20 => {
                 let mut c = Cursor::new(&body[i..]);
-                let step = (|| -> Res<()> {
-                    c.take(4)?;
+                let step = (|| -> Res<(u32, Vec<u8>)> {
+                    let b = c.take(4)?.to_vec();
+                    let kind = u32le(&b);
                     let b = c.take(4)?.to_vec();
                     let len = u32le(&b) as usize;
-                    c.take(len)?;
-                    Ok(())
+                    let blob = c.take(len)?.to_vec();
+                    Ok((kind, blob))
                 })();
                 match step {
-                    Ok(()) => {
+                    Ok((kind, blob)) => {
                         i += c.off();
-                        out.push(ChainItem::Skipped(ty));
+                        out.push(ChainItem::Blob20 { kind, blob });
                     }
                     Err(e) => fail!(format!("0x20 item at offset {i}: {e}")),
                 }
