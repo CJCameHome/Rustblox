@@ -326,7 +326,7 @@ impl Client {
                 if !disabled && self.reqchar_sent == 0 && self.resolved.is_none() {
                     self.reqchar_sent += 1;
                     self.reqchar_since = Some(Instant::now());
-                    let req = rustblox_protocol::ack83::request_character(pid, self.peer_id);
+                    let req = rustblox_protocol::ack83::request_character(pid, 1);
                     if let Some(s) = self.session.as_mut() {
                         s.send_join_message(&req, true);
                     }
@@ -416,8 +416,6 @@ impl Client {
                     }
                     i += 1;
                 }
-                self.peer_refs = refs;
-                eprintln!("raknet: 0x81 refs {:?} ", self.peer_refs.iter().take(12).map(|r| format!("0x{:x}", r)).collect::<Vec<_>>());
             }
             if p[0] == 0x97 {
                 self.send_spawn_bootstrap();
@@ -489,7 +487,6 @@ impl Client {
     pub fn request_stop(&self) { self.shared.stop.store(true, std::sync::atomic::Ordering::SeqCst); }
 
     pub fn run(&mut self) -> Result<RunStats, String> {
-        let clock_origin = Instant::now();
         self.acquire_join()?;
         self.connect()?;
         // Hydration fields merge into the join script for the 0x90 document.
@@ -499,7 +496,11 @@ impl Client {
                 .get("UserId")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
-            if uid != 0 && !self.cfg.cookie.is_empty() && std::env::var("RBX_SEND_HYDRATION").map(|v| v == "1").unwrap_or(false) {
+            // Default-on (reference parity): the 0x90 identity block
+            // (AgeBracket/Gender/Os/Platform/...) must carry THIS account's
+            // hydration values, not the template capture's. Opt out with
+            // RBX_NO_HYDRATION_FIELDS=1.
+            if uid != 0 && !self.cfg.cookie.is_empty() && std::env::var("RBX_NO_HYDRATION_FIELDS").is_err() {
                 if let Ok(fields) = self.http.fetch_player_hydration(uid, &self.cfg.cookie) {
                     if let (Some(dst), Some(src)) = (
                         jr.join_script.as_object_mut(),
@@ -537,10 +538,12 @@ impl Client {
             .as_ref()
             .map(|j| j.join_script.clone())
             .unwrap_or(Value::Null);
-        let t0 = clock_origin;
+        // Session-clock epoch: the reference's run_start is taken just
+        // before the live loop, after the join burst.
+        let t0 = Instant::now();
         let mut next_clock = Instant::now();
-        let mut next_ack05 = Instant::now();
-        let mut next_ack05_pair = Instant::now();
+        let mut next_ack05 = t0 + Duration::from_millis(2500);
+        let mut next_ack05_pair = t0 + Duration::from_millis(5000);
         let mut next_ack06 = Instant::now();
         let mut next_ack0a = Instant::now();
         let mut ack0a_pick: usize = 0;
@@ -549,13 +552,34 @@ impl Client {
         let mut next_clock_ping: Option<Instant> = None;
         let mut ping_rng: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut last_a1_tick: u32 = 0;
+        let mut net_epoch: Option<Instant> = None;
+        let mut a6_stage: u32 = 0;
+        let mut hb_started = false;
+        self.next_input = Instant::now();
         while Instant::now() < deadline && !self.shared.stop.load(std::sync::atomic::Ordering::SeqCst) {
             let msgs = {
                 let s = self.session.as_mut().ok_or("session gone")?;
-                s.pump(Duration::from_millis(75))
+                let pump_ms = if self.schema.is_some() { 2 } else { 10 };
+                s.pump(Duration::from_millis(pump_ms))
             };
             self.stats.messages_rx += msgs.len() as u64;
             self.handle_messages(msgs, &script);
+            // 0x83/07 control opener (19B), once, when the world appears.
+            if self.schema.is_some() && !hb_started {
+                hb_started = true;
+                if std::env::var("RBX_CANNED_83").is_ok()
+                    && std::env::var("RBX_NO_OPENER").is_err()
+                {
+                    const OPENER: [u8; 19] = [
+                        0x83, 0x07, 0x01, 0xb6, 0x12, 0x05, 0x00, 0x13, 0x10, 0x00, 0x00, 0xe0,
+                        0x40, 0x23, 0xb4, 0x01, 0x00, 0x00, 0x00,
+                    ];
+                    if let Some(s) = self.session.as_mut() {
+                        s.send_join_message(&OPENER, true);
+                    }
+                    eprintln!("raknet: 0x83/0x07 control opener sent (19B)");
+                }
+            }
             // Early ready claim: 500ms after world-ready, send
             // ready_with_transform at the SpawnLocation transform (or the
             // captured spawn point) even before the character resolves.
@@ -751,7 +775,7 @@ impl Client {
                         self.reqchar_since = Some(Instant::now());
                         self.reqchar_sent += 1;
                         let pid = self.player_id.expect("player checked");
-                        let req = rustblox_protocol::ack83::request_character(pid, self.peer_id);
+                        let req = rustblox_protocol::ack83::request_character(pid, 1);
                         if let Some(s) = self.session.as_mut() {
                             s.send_join_message(&req, true);
                         }
@@ -773,7 +797,14 @@ impl Client {
                 && Instant::now() >= next_a1
             {
                 next_a1 = Instant::now() + Duration::from_millis(5000);
-                let mut tick = t0.elapsed().as_millis() as u32 + 140;
+                let net_ms = match net_epoch {
+                    None => {
+                        net_epoch = Some(Instant::now());
+                        0
+                    }
+                    Some(e) => e.elapsed().as_millis() as u32,
+                };
+                let mut tick = net_ms + 140;
                 if tick <= last_a1_tick {
                     tick = last_a1_tick + 1;
                 }
@@ -788,43 +819,85 @@ impl Client {
                     s.send_unreliable(&f);
                 }
             }
-            if self.schema.is_some()
-                && Instant::now() >= self.next_input
-                && std::env::var("RBX_NO_INPUT").is_err()
-            {
-                let mut frame = next_frame(&mut self.stream);
-                if let Ok(idx_s) = std::env::var("RBX_A6_TRY_REF") {
-                    if let Ok(idx) = idx_s.parse::<usize>() {
-                        if let Some(&r) = self.peer_refs.get(idx) {
-                            let tick = ((t0.elapsed().as_millis() as u64 * 240) / 1000) as u32;
-                            let dirs = [[0.0f64; 3]; 4];
-                            frame = rustblox_protocol::input::long_frame(tick, tick, r, &dirs, None);
+            // 0xA6 input stream (~60/s): ramp route frames pre-world, then
+            // the 37B steady frame, then 141B long ControlState frames once
+            // the local Player ref is known (reference pumpInput shape).
+            if self.sent_8304 && std::env::var("RBX_NO_INPUT").is_err() {
+                let now = Instant::now();
+                let mut budget = 24u32;
+                while now >= self.next_input && budget > 0 {
+                    budget -= 1;
+                    self.next_input += Duration::from_micros(16667);
+                    let step = self.stream.step;
+                    self.stream.step = self.stream.step.wrapping_add(4);
+                    let idx = if a6_stage < 3 { a6_stage as i32 } else { 3 };
+                    a6_stage += 1;
+                    let mut frame: Vec<u8> = if self.schema.is_some() {
+                        match self.player_id {
+                            Some(pref) => {
+                                let dirs = [[0.0f64; 3]; 4];
+                                rustblox_protocol::input::long_frame(
+                                    step, step, pref, &dirs, None,
+                                )
+                            }
+                            None => rustblox_protocol::input::steady_frame(step, step),
+                        }
+                    } else {
+                        rustblox_protocol::input::route_frame(idx, step)
+                    };
+                    if let Ok(idx_s) = std::env::var("RBX_A6_TRY_REF") {
+                        if let Ok(i2) = idx_s.parse::<usize>() {
+                            if let Some(&r) = self.peer_refs.get(i2) {
+                                let dirs = [[0.0f64; 3]; 4];
+                                frame = rustblox_protocol::input::long_frame(
+                                    step, step, r, &dirs, None,
+                                );
+                            }
+                        }
+                    }
+                    if frame.len() < 141
+                        && self.shared.hold_mask.load(std::sync::atomic::Ordering::SeqCst) != 0
+                    {
+                        let blk = rustblox_protocol::input::control_block(
+                            self.shared.hold_mask.load(std::sync::atomic::Ordering::SeqCst),
+                            self.shared.hold_values.load(std::sync::atomic::Ordering::SeqCst),
+                            0,
+                            0,
+                        );
+                        let f2 = rustblox_protocol::input::with_control(&frame, &blk);
+                        if !f2.is_empty() { frame = f2; }
+                    }
+                    if !frame.is_empty() {
+                        if let Some(s) = self.session.as_mut() {
+                            s.send_unreliable(&frame);
                         }
                     }
                 }
-                if self.shared.hold_mask.load(std::sync::atomic::Ordering::SeqCst) != 0 {
-                    let blk = rustblox_protocol::input::control_block(self.shared.hold_mask.load(std::sync::atomic::Ordering::SeqCst), self.shared.hold_values.load(std::sync::atomic::Ordering::SeqCst), 0, 0);
-                    let f2 = rustblox_protocol::input::with_control(&frame, &blk);
-                    if !f2.is_empty() { frame = f2; }
+                if now > self.next_input + Duration::from_millis(2000) {
+                    self.next_input = now + Duration::from_micros(16667);
                 }
-                if let Some(s) = self.session.as_mut() {
-                    s.send_unreliable(&frame);
-                }
-                self.next_input = Instant::now() + Duration::from_millis(75);
             }
-            // 0x83/23 clock frame: session-relative 240 Hz tick, ~33ms gate.
+            // 0x83/23 clock frame (7B): 33 ms gate, tick = net_tick_240
+            // (240 Hz count from the net-clock epoch, set on first use).
             if self.schema.is_some()
-                && Instant::now() >= next_clock
                 && std::env::var("RBX_NO_CLOCK").is_err()
+                && Instant::now() >= next_clock
             {
-                let tick = ((t0.elapsed().as_millis() as u64 * 240) / 1000) as u32;
+                next_clock = Instant::now() + Duration::from_millis(33);
+                let net_ms = match net_epoch {
+                    None => {
+                        net_epoch = Some(Instant::now());
+                        0u64
+                    }
+                    Some(e) => e.elapsed().as_millis() as u64,
+                };
+                let tick = ((net_ms * 240) / 1000) as u32;
                 let mut f = vec![0x83u8, 0x23];
                 f.extend_from_slice(&tick.to_le_bytes());
                 f.push(0x00);
                 if let Some(s) = self.session.as_mut() {
                     s.send_join_message(&f, true);
                 }
-                next_clock = Instant::now() + Duration::from_millis(33);
             }
             // 0x83/05 liveness (450ms unreliable; paired reliable copy 900ms).
             if self.schema.is_some()
@@ -842,10 +915,9 @@ impl Client {
                     .as_ref()
                     .and_then(|r| r.hrp_pos)
                     .map(|p| (p[0], p[2]))
-                    // Pre-spawn fallback: the captured Crossroads spawn
-                    // point, matching the bootstrap transform (a (0,0)
-                    // report contradicts the spawn claim).
-                    .unwrap_or((60.067, 28.067));
+                    // Pre-character fallback: (0,0) with the live clock,
+                    // as the reference does until a character part exists.
+                    .unwrap_or((0.0, 0.0));
                 let unrel = rustblox_protocol::ack83::ack05(ms, px, pz, rustblox_protocol::ack83::K_DEFAULT_V, false);
                 if let Some(s) = self.session.as_mut() {
                     s.send_unreliable(&unrel);

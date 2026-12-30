@@ -101,7 +101,7 @@ anywhere and never logs the cookie.
 | Crate | Contents |
 | --- | --- |
 | `rustblox-crypto` | X25519 session keys, BLAKE2b-512 KDF, handshake ChaCha20-Poly1305, datagram AES-256-GCM, AES-128-ECB join seal primitive |
-| `rustblox-protocol` | RUPP framing, RakNet datagrams/messages/ACK-NAK/bitstream, LZ4, app parsers (0x93, 0xA9, 0x86, chat), join seal + builders (0x90/0x8a/0x92/0x8f/0x96/0x99/0xA1/hydration), 0xA6 input frames |
+| `rustblox-protocol` | RUPP framing, RakNet datagrams/messages/ACK-NAK/bitstream, LZ4, app parsers (0x93, 0xA9, 0x86, chat), join seal + builders (0x90/0x8a/0x92/0x8f/0x96/0x99/0xA1/hydration), 0xA6 input frames, replication parser (`repl`: 0x97 schema/records, 0x83 walker, instance store, character resolution) |
 | `rustblox-challenge` | `0x9B` blob decode (RSB1 + xxh32 + zstd), opcode standardizer, Luau sandbox solver (Random PCG, game/UserSettings/os/newproxy shims) |
 | `rustblox-net` | Blocking-UDP session: Req1/Reply1/Req2/Reply2 handshake, datagram layer, RX reassembly, keepalive mirror, 0x83/20 answer, join burst |
 | `rustblox-client` | HTTP join/universe/hydration, join-target parsing, run loop (challenge solving, marker ACKs, input streaming, shared control state) |
@@ -119,13 +119,16 @@ Known limits (honest list):
   recovered wire shape in the reference material, so `POST /chat` returns
   501. Movement slot semantics (which ControlState slot is "forward") were
   also not recovered; `POST /input` takes an explicit slot mask.
-- Live sessions currently survive ~6-9s after join (challenge solved,
-  join data + replication received) before the RCC disconnects with
-  `0x15` code `0x010c` (DisconnectOnRemoteSysStats). Character spawn
-  upstream (`0x83/04` ready, long `0xA6` frames with the local
-  HumanoidRootPart ref, `0x83/0a` ownership, `0xA1` camera) is not yet
-  implemented — it needs replication parsing to locate the local
-  character. RTX, clock frames, and ack05/ack06 liveness streams are in.
+- Replication parsing is implemented (`0x97` schema + records, `0x83/0x16`
+  snapshot batches, live `0x83` chain walker, instance store), with local
+  Player → Character (Workspace child) → HumanoidRootPart resolution and
+  the spawn-bootstrap / RequestCharacter (`0x83/08`) / ownership (`0x83/0a`)
+  / A1 keepalive / reply-driven clock (`0x83/23`) streams. However, live
+  sessions still typically end ~5–9s after join (longer in lighter places,
+  e.g. ~30s observed in Brookhaven) with `0x15` code `0x010c`
+  (DisconnectOnRemoteSysStats), before the RCC replicates the local avatar.
+  Long `0xA6` input frames with the local HumanoidRootPart ref and correct
+  type-3 sysstats attestation answers remain open.
 
 ## Tests / fixtures
 

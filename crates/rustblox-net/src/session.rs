@@ -72,6 +72,8 @@ pub struct Session {
     app_started: bool,
     saw_net_settings: bool,
     answered21: bool,
+    tx_seq: u64,
+    tx_dump_suppress: bool,
     accept10_q2: [u8; 8],
     have_accept10: bool,
     pub log: Option<Box<dyn Fn(&str) + Send>>,
@@ -81,10 +83,8 @@ pub struct Session {
     ack_seen: u64,
     rtx: Vec<RtxEntry>,
     rtx_budget: i32,
-    dump_seq: u64,
     pad_replies: [u32; 2],
     kal_last_ms: [i64; 8],
-    kal_replies: u32,
     type3_echoed: Vec<u8>,
     created: Instant,
 }
@@ -132,6 +132,8 @@ impl Session {
             app_started: false,
             saw_net_settings: false,
             answered21: false,
+            tx_seq: 0,
+            tx_dump_suppress: false,
             accept10_q2: [0; 8],
             have_accept10: false,
             log: None,
@@ -141,10 +143,8 @@ impl Session {
             ack_seen: 0,
             rtx: Vec::new(),
             rtx_budget: if std::env::var("RBX_NO_RTX").is_ok() { 0 } else { 96 },
-            dump_seq: 0,
             pad_replies: [0; 2],
             kal_last_ms: [-1; 8],
-            kal_replies: 0,
             type3_echoed: Vec::new(),
             created: Instant::now(),
         })
@@ -153,17 +153,6 @@ impl Session {
     pub(crate) fn say(&self, m: &str) {
         if let Some(f) = &self.log {
             f(m);
-        }
-    }
-
-    fn dump_payload(&mut self, id: u8, payload: &[u8]) {
-        if let Ok(dir) = std::env::var("RBX_DUMP_DIR") {
-            let n = self.dump_seq;
-            self.dump_seq += 1;
-            let path = format!("{}/dump_{:02x}_{}.bin", dir, id, n);
-            if std::fs::write(&path, payload).is_err() {
-                self.say(&format!("dump write failed: {}", path));
-            }
         }
     }
 
@@ -373,21 +362,21 @@ impl Session {
         d
     }
 
-    fn tx_log(&self, tag: &str, data: &[u8], extra: &str) {
-        if std::env::var("RBX_TX_LOG").is_ok() {
-            self.say(&format!(
-                "raknet: TX {tag} id=0x{:02x} len={} {extra} ord={} rel={} dgram={}",
-                data.first().copied().unwrap_or(0),
-                data.len(),
-                self.ord_idx,
-                self.rel_msg,
-                self.dgram_no
-            ));
+    fn tx_dump(&mut self, data: &[u8]) {
+        if self.tx_dump_suppress {
+            return;
+        }
+        if let Ok(dir) = std::env::var("RBX_TX_DUMP_DIR") {
+            let n = self.tx_seq;
+            self.tx_seq += 1;
+            let id = data.first().copied().unwrap_or(0);
+            let path = format!("{}/{:05}_{:02x}_{}.bin", dir, n, id, data.len());
+            let _ = std::fs::write(&path, data);
         }
     }
 
     pub fn send_reliable(&mut self, data: &[u8], ordered: bool) -> bool {
-        self.tx_log(if ordered { "rel-ord" } else { "rel" }, data, "");
+        self.tx_dump(data);
         if !self.data_ready || data.is_empty() || data.len() > 1200 {
             return false;
         }
@@ -409,7 +398,7 @@ impl Session {
     }
 
     pub fn send_unreliable(&mut self, data: &[u8]) -> bool {
-        self.tx_log("unrel", data, "");
+        self.tx_dump(data);
         if !self.data_ready || data.is_empty() || data.len() > 1200 {
             return false;
         }
@@ -451,8 +440,12 @@ impl Session {
         if !self.data_ready || msg.is_empty() {
             return 0;
         }
+        self.tx_dump(msg);
         if msg.len() <= FRAG {
-            return if self.send_reliable(msg, ordered) { 1 } else { 0 };
+            self.tx_dump_suppress = true;
+            let r = self.send_reliable(msg, ordered);
+            self.tx_dump_suppress = false;
+            return if r { 1 } else { 0 };
         }
         let count = ((msg.len() + FRAG - 1) / FRAG) as u32;
         let split_id = self.split_seq;
@@ -705,7 +698,6 @@ impl Session {
         let completed = self.rx.on_datagram(&pt);
         for m in completed {
             self.messages_rx += 1;
-            self.dump_payload(m.payload[0], &m.payload);
             if !m.payload.is_empty() {
                 let id = m.payload[0];
                 if id == 0x10 && m.payload.len() >= 96 {
@@ -733,12 +725,6 @@ impl Session {
                     String::new()
                 };
                 self.say(&format!("raknet: app message 0x{:02x}{} ({}B){}", id, sub, m.payload.len(), extra));
-                if id == 0x81 {
-                    self.say(&format!("raknet: 0x81 payload[:96]={}", m.payload[..m.payload.len().min(96)].iter().map(|b| format!("{:02x}", b)).collect::<String>()));
-                }
-                if id == 0x83 && m.payload.len() <= 80 {
-                    self.say(&format!("raknet: 83small age={:.1}s {}", self.created.elapsed().as_secs_f64(), m.payload.iter().map(|b| format!("{:02x}", b)).collect::<String>()));
-                }
                 self.handle_internal(&m.payload);
                 out.push(AppMessage { payload: m.payload });
             }
@@ -831,10 +817,6 @@ impl Session {
         } else {
             r[0] = out_id;
         }
-        self.kal_replies += 1;
-        if self.kal_replies <= 40 {
-            self.say(&format!("raknet: mirror tx 0x{:02x} ({}B) #{}\n", out_id, r.len(), self.kal_replies));
-        }
         if form == Form::BigPad {
             let sent = self.send_join_message(&r, false);
             if sent <= 0 {
@@ -891,7 +873,7 @@ impl Session {
                             f.push(0x00);
                             self.send_join_message(&f, true);
                             self.say("raknet: 0x83/21 type-3 echo sent (pump-time)");
-                        } else {
+                        } else if mode == "answer" {
                             // Typed answer21: nonce = first 8 token bytes.
                             let mut nonce = [0u8; 8];
                             nonce.copy_from_slice(&blob[16..24]);
@@ -915,7 +897,7 @@ impl Session {
                 if ch.len() >= need {
                     let ctype = u32::from_le_bytes([ch[2], ch[3], ch[4], ch[5]]);
                     let clen = u32::from_le_bytes([ch[6], ch[7], ch[8], ch[9]]);
-                    self.say(&format!("raknet: 0x83/20 challenge type={} len={} wrapped={} age={:.1}s payload={}", ctype, clen, wrapped, self.created.elapsed().as_secs_f64(), payload[..payload.len().min(80)].iter().map(|b| format!("{:02x}", b)).collect::<String>()));
+                    self.say(&format!("raknet: 0x83/20 challenge type={} len={} wrapped={} age={:.1}s", ctype, clen, wrapped, self.created.elapsed().as_secs_f64()));
                     if ctype == 4 && clen == 8 {
                         let mut nonce = [0u8; 8];
                         nonce.copy_from_slice(&ch[10..18]);
