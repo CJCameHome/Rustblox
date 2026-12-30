@@ -52,6 +52,23 @@ pub const SPAWN_BOOTSTRAP_8304: [u8; 55] = [
     0x44, 0x23, 0x06, 0x01, 0x00, 0x00, 0x00,
 ];
 
+/// CLOCK_MONOTONIC epoch milliseconds (system uptime), for the 25-byte
+/// clock-sync ping's system-ms field. Falls back to wall-clock ms.
+fn monotonic_ms() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    if rc == 0 && ts.tv_sec >= 0 {
+        return (ts.tv_sec as u64) * 1000 + (ts.tv_nsec as u64) / 1_000_000;
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 pub struct Client {
     pub cfg: ClientConfig,
     pub http: HttpClient,
@@ -363,10 +380,13 @@ impl Client {
             return;
         }
         self.sent_8304 = true;
-        // Live-clock variant: same shape/position as the captured native
-        // record but with this session's clock/tick (RBX_8304_CAPTURED=1
-        // sends the captured bytes verbatim for A/B).
-        let frame: Vec<u8> = if std::env::var("RBX_8304_CAPTURED").is_ok() {
+        // Captured native record verbatim by default (reference A/B: at
+        // ordering slot 6 the RCC reads it as "client has a character" and
+        // streams 0xA1 regardless of the embedded capture-session ids).
+        // RBX_8304_LIVE=1 substitutes this session's clock/tick.
+        let frame: Vec<u8> = if std::env::var("RBX_8304_LIVE").is_err()
+            && !std::env::var("RBX_8304_CAPTURED").map(|v| v == "0").unwrap_or(false)
+        {
             SPAWN_BOOTSTRAP_8304.to_vec()
         } else {
             let ms = self.boot_clock.elapsed().as_millis() as u32;
@@ -722,10 +742,10 @@ impl Client {
                 if due {
                     next_clock_ping = Some(Instant::now() + Duration::from_millis(5000));
                     let session_ms = t0.elapsed().as_millis() as u64;
-                    let system_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() as u64)
-                        .unwrap_or(0);
+                    // Monotonic uptime ms (CLOCK_MONOTONIC), matching the
+                    // reference's steady_clock::now().time_since_epoch()
+                    // domain in the 25B clock-sync pings.
+                    let system_ms = monotonic_ms();
                     let clk = session_ms as u32;
                     if let Some(s) = self.session.as_mut() {
                         for id in [0x51u8, 0x52, 0x53] {

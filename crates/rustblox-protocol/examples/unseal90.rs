@@ -1,6 +1,6 @@
-use rustblox_protocol::consts::K_KEY90;
+use rustblox_protocol::consts::*;
+use rustblox_protocol::join::key8a;
 use rustblox_protocol::join::unseal;
-use serde_json::Value;
 
 fn leb(d: &[u8], i: &mut usize) -> u64 {
     let mut v = 0u64;
@@ -17,11 +17,15 @@ fn leb(d: &[u8], i: &mut usize) -> u64 {
     v
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let data = std::fs::read(&args[1]).unwrap();
-    assert_eq!(data[0], 0x90);
-    let (plain, _n) = unseal(&data[1..], &K_KEY90).expect("unseal");
+fn unseal_file(path: &str, key: &[u8; 16]) -> Vec<u8> {
+    let data = std::fs::read(path).unwrap();
+    let (plain, _n) = unseal(&data[1..], key).expect("unseal");
+    plain
+}
+
+fn flags_of(plain: &[u8]) -> Vec<String> {
+    // flags between head(9) and the LEB json length: strings back-to-back;
+    // find json probe, back up over the length LEB, then walk strings from 9.
     let probe = b"{\"UserId\"";
     let mut json_off = None;
     for i in 0..plain.len() - probe.len() {
@@ -30,33 +34,50 @@ fn main() {
             break;
         }
     }
-    let json_off = json_off.expect("json probe");
+    let json_off = json_off.unwrap();
     let mut start = json_off - 1;
     while start > 0 && (plain[start - 1] & 0x80) != 0 {
         start -= 1;
     }
-    let mut i = start;
-    let jlen = leb(&plain, &mut i) as usize;
-    assert_eq!(i, json_off);
-    let json = &plain[json_off..json_off + jlen];
-    println!("head: {:02x?}", &plain[..9]);
-    println!("tail: {:02x?}", &plain[plain.len() - 24..]);
-    println!("jsonlen: {}", jlen);
-    println!("pre-json bytes [9..{}]: {}", start, plain[9..start].len());
-    let v: Value = serde_json::from_slice(json).unwrap();
-    let p = args.get(2).map(|s| s.as_str()).unwrap_or("");
-    if !p.is_empty() {
-        let obj = v.as_object().unwrap();
-        let mut keys: Vec<&String> = obj.keys().collect();
-        keys.sort();
-        let mut sorted = serde_json::Map::new();
-        for k in keys {
-            sorted.insert(k.clone(), obj[k].clone());
+    let mut out = Vec::new();
+    let mut i = 9usize;
+    while i < start {
+        let n = leb(plain, &mut i) as usize;
+        out.push(String::from_utf8_lossy(&plain[i..i + n]).into_owned());
+        i += n;
+    }
+    assert_eq!(i, start);
+    out
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mode = &args[1];
+    if mode == "flags" {
+        let o = unseal_file(&args[2], &K_KEY90);
+        let u = unseal_file(&args[3], &K_KEY90);
+        let of = flags_of(&o);
+        let uf = flags_of(&u);
+        println!("oracle flags {} ours {}", of.len(), uf.len());
+        for (i, (a, b)) in of.iter().zip(uf.iter()).enumerate() {
+            if a != b {
+                println!("{i}: oracle={a} ours={b}");
+            }
         }
-        let nk = sorted.len();
-        std::fs::write(p, serde_json::to_string_pretty(&Value::Object(sorted)).unwrap()).unwrap();
-        eprintln!("wrote sorted json to {p}, keys={nk}");
-    } else {
-        println!("{}", serde_json::to_string_pretty(&v).unwrap());
+        if of.len() != uf.len() {
+            println!("oracle tail: {:?}", &of[uf.len().min(of.len())..]);
+            println!("ours tail: {:?}", &uf[of.len().min(uf.len())..]);
+        }
+    } else if mode == "8a" {
+        let place: u32 = args[4].parse().unwrap();
+        let tail2: u32 = u32::from_str_radix(args[5].trim_start_matches("0x"), 16).unwrap();
+        let keyv = key8a(place, tail2);
+        let mut key = [0u8; 16];
+        key[..keyv.len()].copy_from_slice(&keyv);
+        let o = unseal_file(&args[2], &key);
+        let u = unseal_file(&args[3], &key);
+        println!("oracle 8a plain len {} ours {}", o.len(), u.len());
+        println!("oracle: {}", String::from_utf8_lossy(&o));
+        println!("ours: {}", String::from_utf8_lossy(&u));
     }
 }

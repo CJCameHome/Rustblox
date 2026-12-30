@@ -49,6 +49,8 @@ pub fn send_join_flow(
 ) -> Result<JoinFlowResult, String> {
     send_pre_join_probe(session, seq);
     session.say("raknet: join burst: pre-join pads+pings sent");
+    // CAP21 is reliably ordered in the reference (join_flow.cpp), immediately
+    // before 0x90. RBX_CAP21_UNORDERED=1 sends it unordered for A/B.
     let cap_ordered = std::env::var("RBX_CAP21_UNORDERED").is_err();
     session.send_join_message(&CAP21, cap_ordered);
     session.say("raknet: join burst: 0x83/21 cap frame sent");

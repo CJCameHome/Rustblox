@@ -73,6 +73,7 @@ pub struct Session {
     saw_net_settings: bool,
     answered21: bool,
     tx_seq: u64,
+    rx_dump_seq: u64,
     tx_dump_suppress: bool,
     accept10_q2: [u8; 8],
     have_accept10: bool,
@@ -133,6 +134,7 @@ impl Session {
             saw_net_settings: false,
             answered21: false,
             tx_seq: 0,
+            rx_dump_seq: 0,
             tx_dump_suppress: false,
             accept10_q2: [0; 8],
             have_accept10: false,
@@ -331,6 +333,11 @@ impl Session {
     }
 
     fn seal_send(&mut self, plain: &[u8], advance_dgram: bool) -> bool {
+        if let Ok(dir) = std::env::var("RBX_TXDUMP_DIR") {
+            let n = self.tx_seq;
+            self.tx_seq += 1;
+            let _ = std::fs::write(format!("{}/t{:06}.bin", dir, n), plain);
+        }
         let frame = match datagram_seal(&self.keys.data_tx, self.tx_ctr, plain) {
             Some(f) => f,
             None => return false,
@@ -675,6 +682,11 @@ impl Session {
             }
         };
         self.rx_ctr = ctr;
+        if let Ok(dir) = std::env::var("RBX_RXDUMP_DIR") {
+            let n = self.rx_dump_seq;
+            self.rx_dump_seq += 1;
+            let _ = std::fs::write(format!("{}/d{:06}.bin", dir, n), &pt);
+        }
         // ACK/NAK datagrams: parse and drop (no RTX queue in this subset).
         if let Some(h) = parse_datagram_header(&pt, pt.len()) {
             match h.kind {
@@ -707,7 +719,9 @@ impl Session {
                 if id == 0x93 {
                     self.saw_net_settings = true;
                 }
-                if id == 0x97 || id == 0x83 {
+                // Reference: app_started flips on any app message once the
+                // data keys are live (so pad-mirror ping trios fire ~never).
+                if self.data_ready {
                     self.app_started = true;
                 }
                 let sub = if id == 0x83 && m.payload.len() > 1 {
