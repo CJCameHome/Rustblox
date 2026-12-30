@@ -122,13 +122,17 @@ Known limits (honest list):
 - Replication parsing is implemented (`0x97` schema + records, `0x83/0x16`
   snapshot batches, live `0x83` chain walker, instance store), with local
   Player → Character (Workspace child) → HumanoidRootPart resolution and
-  the spawn-bootstrap / RequestCharacter (`0x83/08`) / ownership (`0x83/0a`)
-  / A1 keepalive / reply-driven clock (`0x83/23`) streams. However, live
-  sessions still typically end ~5–9s after join (longer in lighter places,
-  e.g. ~30s observed in Brookhaven) with `0x15` code `0x010c`
-  (DisconnectOnRemoteSysStats), before the RCC replicates the local avatar.
-  Long `0xA6` input frames with the local HumanoidRootPart ref and correct
-  type-3 sysstats attestation answers remain open.
+  the reference-parity TX streams (spawn bootstrap, `0xA6` ramp/steady/long
+  input, gated `0x83/23` clock, ack05/ack06, `0x83/0a` ownership, A1
+  keepalive, clock-sync ping bursts, RequestCharacter). TX datagrams were
+  diffed byte-for-byte against the reference client's own capture and
+  match. However, live sessions still end with `0x15` code `0x010c`
+  (DisconnectOnRemoteSysStats) shortly after the snapshot flood and the
+  `0x83/20` type-3 sysstats item (~6s in Crossroads 1818, ~15–30s in
+  Brookhaven), before the RCC spawns the local avatar / starts its `0xA1`
+  instance-state stream. The remaining gap is whatever server-side
+  condition gates that spawn; type-3 attestation answers are not sent by
+  the reference either and its sessions survive without one.
 
 ## Tests / fixtures
 

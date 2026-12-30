@@ -334,25 +334,9 @@ impl Client {
             {
                 eprintln!("raknet: local player resolved ref=0x{pid:x}");
                 self.player_id = Some(pid);
-                // Immediate RequestCharacter: the RCC's spawn window after
-                // streaming the Player record is short; the backup timer
-                // in the run loop alone fires after the disconnect lands.
-                let disabled =
-                    std::env::var("RBX_REQCHAR").map(|v| v == "0").unwrap_or(false)
-                        || std::env::var("RBX_NO_REQCHAR").is_ok();
-                if !disabled && self.reqchar_sent == 0 && self.resolved.is_none() {
-                    self.reqchar_sent += 1;
-                    self.reqchar_since = Some(Instant::now());
-                    let req = rustblox_protocol::ack83::request_character(pid, 1);
-                    if let Some(s) = self.session.as_mut() {
-                        s.send_join_message(&req, true);
-                    }
-                    eprintln!(
-                        "raknet: request-character (0x83/08) #{} sent for ref 0x{pid:x} ({}B, immediate)",
-                        self.reqchar_sent,
-                        req.len()
-                    );
-                }
+                // No immediate RequestCharacter: the reference sends it
+                // only ~3s after world-ready if no character linked (the
+                // run-loop timer below). RBX_REQCHAR=1 makes that timer fast.
             }
         }
         if self.resolved.is_some() {
@@ -462,6 +446,11 @@ impl Client {
             }
             self.apply_replication(&p);
             match p[0] {
+                0x15 => {
+                    // Server disconnect: stop the run loop instead of
+                    // streaming into a dead session until the deadline.
+                    self.shared.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 0x84 => {
                     if p.len() >= 5 {
                         let marker = u32::from_le_bytes([p[1], p[2], p[3], p[4]]);
@@ -852,7 +841,19 @@ impl Client {
                     self.stream.step = self.stream.step.wrapping_add(4);
                     let idx = if a6_stage < 3 { a6_stage as i32 } else { 3 };
                     a6_stage += 1;
-                    let mut frame: Vec<u8> = if self.schema.is_some() {
+                    // World-live gate for the steady/long phases (reference
+                    // has_world()): schema alone flips too early vs the
+                    // reference's built world; RBX_A6_WORLD_DELAY_MS delays
+                    // the switch past world-ready for A/B.
+                    let world_live = self.schema.is_some()
+                        && self.world_ready_at.map(|t| {
+                            let delay_ms: u64 = std::env::var("RBX_A6_WORLD_DELAY_MS")
+                                .ok()
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(0);
+                            t.elapsed() >= Duration::from_millis(delay_ms)
+                        }).unwrap_or(false);
+                    let mut frame: Vec<u8> = if world_live {
                         match self.player_id {
                             Some(pref) => {
                                 let dirs = [[0.0f64; 3]; 4];
